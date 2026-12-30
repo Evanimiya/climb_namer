@@ -37,9 +37,9 @@ button,.btn{display:inline-flex;align-items:center;justify-content:center;border
 <header class="top" id="drop"><div class="w">
 <h1>업힐 네이머</h1>
 <div class="start"><section class="box" aria-label="코스 파일"><h2>코스 파일</h2><p class="hint">고도가 들어 있는 GPX를 불러옵니다.</p><label class="btn go file">GPX 불러오기<input type="file" id="gpxfile" aria-label="GPX 파일 불러오기"></label><p id="cinfo"></p><p id="msg" role="status"></p></section>
-<section class="box" id="strava" hidden aria-label="스트라바 연결"><h2>스트라바 별표 업힐 (선택)</h2><p class="hint" id="stmsg" role="status"></p>
+<section class="box" id="strava" hidden aria-label="스트라바 연결"><h2>스트라바 업힐 구간 (선택)</h2><p class="hint" id="stmsg" role="status"></p>
 <form id="stkey" hidden><div class="two"><label>Client ID<input id="stid" type="text" inputmode="numeric" autocomplete="off" placeholder="숫자"></label><label>Client Secret<input id="stsec" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></label></div><button class="go" id="stsave">저장하고 연결</button>
-<details><summary>이 값은 어디서 찾나요?</summary><p class="hint"><a href="https://www.strava.com/settings/api" target="_blank" rel="noopener">스트라바 API 설정</a>에 있습니다. API 앱이 없으면 먼저 만들고, Authorization Callback Domain에 <b id="cbd"></b>을 넣습니다.</p></details><p class="hint">두 값은 이 기기의 이 브라우저에만 저장하고 스트라바에만 보냅니다. 여러 사람이 쓰는 기기에는 넣지 마세요.</p></form>
+<details><summary>이 값은 어디서 찾나요?</summary><p class="hint"><a href="https://www.strava.com/settings/api" target="_blank" rel="noopener">스트라바 API 설정</a>에 있습니다. API 앱이 없으면 먼저 만들고, Authorization Callback Domain에 <b id="cbd"></b>을 넣습니다.</p></details><p class="hint">연결할 때 내 라이딩 기록과 저장한 경로 읽기를 함께 허용하면, 별표하지 않은 업힐 구간도 찾습니다. 글을 쓰거나 기록을 바꾸는 권한은 요청하지 않습니다.</p><p class="hint">두 값은 이 기기의 이 브라우저에만 저장하고 스트라바에만 보냅니다. 여러 사람이 쓰는 기기에는 넣지 마세요.</p></form>
 <div class="acts"><button id="stgo" hidden>별표 다시 읽기</button><button id="stoff" hidden>연결 해제</button></div><p class="hint">Powered by Strava</p></section></div>
 <noscript><p style="margin-top:10px;font-weight:700">이 화면은 미리보기라 기능이 작동하지 않습니다. 자바스크립트를 켜고 사파리나 크롬에서 열어 주세요.</p></noscript></div>
 <svg id="prof" hidden role="img" aria-label="고도 프로필과 업힐 구간"></svg></header>
@@ -239,17 +239,17 @@ const Core = (() => {
   function placeSegs(segs, pts, prof = profile(pts, 10, 60)) {
     const T = pts[pts.length - 1].d, st = 20, line = [], out = [];
     for (let d = 0; d <= T; d += st) line.push(at(pts, d));
-    const near = (q, max) => { const r = []; line.forEach((p, i) => { if (Math.abs(p.lat - q.lat) > .001) return; const m = hav(p, q); if (m <= max) r.push([i, m]); }); return r; };
+    const near = (q, max) => { const r = []; line.forEach((p, i) => { if (Math.abs(p.lat - q.lat) > .0012) return; const m = hav(p, q); if (m <= max) r.push([i, m]); }); return r; };
     for (const s of segs) {
       if (!(s.dist >= 300) || !(s.grade >= 2)) continue;
-      const A = near(s.a, 80), B = near(s.b, 80), tol = Math.max(120, s.dist * .06), best = [];
+      const A = near(s.a, 120), B = near(s.b, 120), tol = Math.max(150, s.dist * .08), best = [];
       for (const [i, m] of A) for (const [j, n] of B) {
         if (j <= i) continue;
         const e = Math.abs((j - i) * st - s.dist); if (e > tol) continue;
         const cost = m + n + e / 4, k = best.findIndex(x => Math.abs(x.i - i) * st < s.dist / 2);
         if (k < 0) best.push({ i, j, cost }); else if (cost < best[k].cost) best[k] = { i, j, cost };
       }
-      for (const x of best) { const c = span(pts, prof, x.i * st, x.j * st); if (c.gain > 0 && c.grade >= 2) out.push({ ...c, seg: { id: s.id, name: s.name } }); }
+      for (const x of best) { const c = span(pts, prof, x.i * st, x.j * st); if (c.gain > 0 && c.grade >= 2) out.push({ ...c, seg: { id: s.id, name: s.name, star: !!s.star, pop: s.pop || 0 } }); }
     }
     return out;
   }
@@ -270,16 +270,66 @@ const Core = (() => {
     return [...auto, ...use].sort((a, b) => a.d0 - b.d0);
   }
 
+  /* 이름이 고개 이름다운지: 후보가 여럿일 때 쓰는 가중치 */
+  function nameWeight(name) {
+    const t = segTitle(name);
+    if (/\d+ climb$|(^|\s)산\d+|[리동읍면가] \d+(-\d+)?\b/i.test(name)) return .1; /* 주소로 자동 생성된 이름 */
+    if (!/[가-힣A-Za-z]{2}/.test(t) || /^(업힐|오르막|구간|climb|hill|uphill)\b/i.test(t)) return .4;
+    if (/^segment\b/i.test(t)) return .1;
+    return (/(재|고개|령|치|현|봉|산)$/.test(t) ? 1.5 : 1) * (/마지막|초반|중반|후반|급사면|급경사|스프린트|sprint|last|final|\d\s*\/\s*\d/i.test(name) || /\d/.test(t) ? .5 : 1) * ([...t].length > 14 ? .8 : 1);
+  }
+
+  /* 많이 타는 구간 고르기: 자동으로 찾은 업힐과 겹침이 크고 정상이 같은 구간 중 이용자 수와 이름으로 하나씩 */
+  function segCands(climbs, placed) {
+    const ov = (a, b) => Math.max(0, Math.min(a.d1, b.d1) - Math.max(a.d0, b.d0)), cand = [];
+    for (const s of placed) {
+      if (nameWeight(s.seg.name) < .3) continue;
+      const cov = climbs.map((c, i) => i).filter(i => !climbs[i].seg && ov(climbs[i], s) >= .5 * climbs[i].len);
+      if (!cov.length) continue;
+      const inter = cov.reduce((n, i) => n + ov(climbs[i], s), 0), all = s.len + cov.reduce((n, i) => n + climbs[i].len, 0) - inter, fit = inter / all;
+      if (fit < .55 || Math.abs(s.d1 - climbs[cov[cov.length - 1]].d1) > Math.max(400, .1 * s.len) || climbs.some(c => c.seg && ov(c, s) > 100)) continue;
+      cand.push({ s, cov, fit, score: fit * fit * Math.pow(inter / 1000, .4) * Math.log2(4 + (s.seg.pop || 0)) * nameWeight(s.seg.name) });
+    }
+    return cand.sort((a, b) => b.score - a.score);
+  }
+  function pickSegs(climbs, placed) {
+    const cand = segCands(climbs, placed), used = new Set(), out = [];
+    for (const x of cand) if (!x.cov.some(i => used.has(i))) { x.cov.forEach(i => used.add(i)); out.push(x.s); }
+    return [...climbs.filter((c, i) => !used.has(i)), ...out].sort((a, b) => a.d0 - b.d0);
+  }
+
   /* "구룡령 업힐 by 애이든" → "구룡령" */
   function segTitle(name) {
     const full = String(name || '').normalize('NFC').replace(/\s+/g, ' ').trim();
-    let s = full.replace(/[([{<【][^)\]}>】]*[)\]}>】]/g, ' ').replace(/\s+by\s.*$/i, ' ').replace(/[_|~→]+|\s[-–/]\s/g, ' ');
+    /* 고개 이름이 들어 있으면 그것만: "구룡령 남측 #령재치" → "구룡령" */
+    const pass = /(?:^|[^가-힣])([가-힣]{1,9}(?:고개|재|령|치))(?=$|[^가-힣]|[남북동서]측|방향|방면|리버스|업힐|힐클|정상|입구|구간|코스|풀)/.exec(full.replace(/#\S+/g, ' '));
+    if (pass) return pass[1] + (/^\s*(옛길|구길)/.test(full.slice(full.indexOf(pass[1]) + pass[1].length)) ? ' 옛길' : '');
+    let s = full.replace(/#\S+/g, ' ').replace(/[([{<【][^)\]}>】]*[)\]}>】]/g, ' ').replace(/\s+by\s.*$/i, ' ').replace(/[_|~→]+|\s[-–/]\s/g, ' ');
     const junk = /^(업힐|힐클라임|힐클라이밍|클라임|오르막|풀코스|풀|공식|구간|정석|kom|qom|tt|itt|climb|climbing|hill|hillclimb|uphill|full|official|segment|strava|#?\d+(\.\d+)?(k|km|m|%)?)$/i;
     let t = s.split(' ').filter(Boolean);
     while (t.length > 1 && junk.test(t[t.length - 1])) t.pop();
     while (t.length > 1 && junk.test(t[0])) t.shift();
     s = t.join(' ').replace(/(?<=[가-힣]{2})(업힐|힐클라임)$/, '').trim();
     return (s && !junk.test(s) ? s : full).slice(0, 30);
+  }
+
+  /* 스트라바 경로선(인코딩된 폴리라인) 풀기 */
+  function decode(s) {
+    const out = []; let i = 0, a = 0, o = 0;
+    const next = () => { let r = 0, k = 0, b; do { b = s.charCodeAt(i++) - 63; r |= (b & 31) << k; k += 5; } while (b >= 32 && i < s.length); return r & 1 ? ~(r >> 1) : r >> 1; };
+    while (i < s.length) { a += next(); o += next(); out.push([a / 1e5, o / 1e5]); }
+    return out;
+  }
+  /* 점이 경로선에서 max(m) 안에 있는지 */
+  function onLine(q, line, max) {
+    const k = 111195, x = Math.cos(q.lat * rad) * k, pad = max / k * 1.6;
+    for (let i = 1; i < line.length; i++) {
+      const A = line[i - 1], B = line[i];
+      if ((A[0] < q.lat - pad && B[0] < q.lat - pad) || (A[0] > q.lat + pad && B[0] > q.lat + pad)) continue;
+      const ax = (A[1] - q.lon) * x, ay = (A[0] - q.lat) * k, dx = (B[1] - q.lon) * x - ax, dy = (B[0] - q.lat) * k - ay, u = Math.min(1, Math.max(0, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
+      if (Math.hypot(ax + u * dx, ay + u * dy) <= max) return true;
+    }
+    return false;
   }
 
   /* 코스 지문: 등간격 25지점. 파일이나 측점 간격이 달라도 같은 길을 같은 방향으로 가면 같은 코스로 본다 */
@@ -483,7 +533,7 @@ const Core = (() => {
     return new Blob([...parts, ...dir, end], { type: 'application/zip' });
   }
 
-  return { span, merge, placeSegs, withSegs, segTitle, courseSig, sameCourse, roadTop, dropWpts, parseLines, kindOf, snap, renameGPX, thin, zip, hav, prepare, profile, at, detect, match, parseGPX, addWptsToGPX, toFIT, toTCX, esc, category };
+  return { segCands, decode, onLine, pickSegs, nameWeight, span, merge, placeSegs, withSegs, segTitle, courseSig, sameCourse, roadTop, dropWpts, parseLines, kindOf, snap, renameGPX, thin, zip, hav, prepare, profile, at, detect, match, parseGPX, addWptsToGPX, toFIT, toTCX, esc, category };
 })();
 
 const BASE_DICT=[];
@@ -498,7 +548,7 @@ const $ = i => document.getElementById(i), NS = 'http://www.w3.org/2000/svg', es
 const COL = { '-': '#b7791f', 4: '#c2600f', 3: '#c93a12', 2: '#a8231f', 1: '#7d1836', HC: '#4f1247' };
 const PRE = '업힐정보_';
 const km = (m, n = 1) => (m / 1000).toFixed(n), key = c => Math.round(c.top.lat * 1e3) + '_' + Math.round(c.top.lon * 1e3) + '_' + Math.round(c.d1 / 200);
-const S = { gpx: null, pts: [], total: 0, wpts: [], climbs: [], edits: {}, off: {}, ai: {}, map: {}, sug: {}, region: {}, stars: [], courses: [], course: null, useCourse: true, mine: [], sample: false, pois: [] };
+const S = { gpx: null, pts: [], total: 0, wpts: [], climbs: [], edits: {}, off: {}, ai: {}, map: {}, sug: {}, region: {}, stars: [], pop: [], courses: [], course: null, useCourse: true, mine: [], sample: false, pois: [] };
 const BASE = BASE_DICT.map(([name, lat, lon]) => ({ name, lat, lon, src: 'base' }));
 const KIND = {
   food: { t: '보급소', g: '보', col: '#0b62a8', fit: 4, sym: 'Restaurant', gt: 'FOOD' }, cut: { t: '컷오프', g: '컷', col: '#5b2a86', fit: 0, sym: 'Flag, Blue', gt: 'GENERIC' },
@@ -522,7 +572,7 @@ function resolve() {
     c.desc = `${km(c.len, 2)}km, +${c.gain.toFixed(0)}m, 평균 ${c.grade.toFixed(1)}%` + (c.cat === '-' ? '' : `, ${c.cat === 'HC' ? 'HC' : c.cat + '등급'}`);
   });
 }
-const starName = c => { const s = c.seg || c.segName; return s ? { name: Core.segTitle(s.name), src: 'star' } : null; };
+const starName = c => { const s = c.seg || c.segName; return s ? { name: Core.segTitle(s.name), src: s.star === false ? 'pop' : 'star' } : null; };
 function analyze(all) {
   S.climbs = [];
   if (S.pts.length) {
@@ -530,7 +580,11 @@ function analyze(all) {
     let a = Core.detect(S.pts, { minScore: tol >= 20 ? Math.min(min, 1500) : min, tol });
     /* 합치면 기준을 넘는 조각도 살리려고 합친 다음에 점수로 거른다 */
     if (tol >= 20) a = Core.merge(S.pts, a, pf).filter(c => c.score >= min);
-    S.climbs = Core.withSegs(a, Core.placeSegs(S.stars, S.pts, pf));
+    S.climbs = Core.withSegs(a, Core.placeSegs(S.stars.map(s => ({ ...s, star: true })), S.pts, pf));
+    /* 반대 방향이나 다른 길에서 별표했어도 정상이 같으면 이름은 쓴다 */
+    S.climbs.forEach(c => { if (!c.seg && !c.segName) { const s = S.stars.find(s => Core.hav(s.b, c.top) < 250 && Core.nameWeight(s.name) >= 1); if (s) c.segName = { id: s.id, name: s.name, star: true }; } });
+    S.auto = S.climbs; S.placed = Core.placeSegs(S.pop, S.pts, pf);
+    S.climbs = Core.pickSegs(S.climbs, S.placed);
     S.climbs.forEach(c => { c.rt = c.seg ? c.top : Core.roadTop(S.pts, c, pf); });
   }
   resolve(); render(); if (all === true) drawPois();
@@ -576,7 +630,7 @@ function load(text, name, edits) {
   const p = Core.prepare(g.raw);
   if (!p.hasEle) throw new Error('고도 정보가 없는 GPX라 업힐을 찾을 수 없습니다. 고도를 포함해 다시 내보낸 파일을 올려 주세요.');
   if (p.total < 500) throw new Error('코스가 500m보다 짧아 업힐을 찾을 수 없습니다.');
-  Object.assign(S, { gpx: text, pts: p.pts, total: p.total, wpts: g.wpts.filter(w => !w.climb).map((w, i) => ({ ...w, i, off: false })), edits: edits || {}, off: {}, ai: {}, map: {}, sug: {}, region: {}, sample: false });
+  Object.assign(S, { gpx: text, pts: p.pts, total: p.total, wpts: g.wpts.filter(w => !w.climb).map((w, i) => ({ ...w, i, off: false })), edits: edits || {}, off: {}, ai: {}, map: {}, sug: {}, region: {}, pop: [], sample: false });
   S.useCourse = true; findCourse();
   for (const x of Core.snap(S.wpts, S.pts)) x.w.d = x.start.d;
   S.pois = [];
@@ -673,13 +727,13 @@ function drawMap() {
   });
   el.setAttribute('viewBox', `0 0 ${W} ${H}`); el.innerHTML = s + [...orgPois(), ...goodPois()].map(o => { const [px, py] = pr(o.start).split(',').map(Number); return `<g><title>${esc(o.label)} ${km(o.start.d)}km</title><rect x="${px - 10}" y="${py - 10}" width="20" height="20" rx="4" fill="${o.k.col}" stroke="#fff" stroke-width="1.5"/><text x="${px}" y="${py + 4.5}" text-anchor="middle">${o.k.g}</text></g>`; }).join('') + pins.join('');
 }
-const SRC = { star: '스트라바 별표 구간', course: '이 코스에 저장한 이름', mine: '내 사전', edit: '제안을 적용한 이름', base: '기본 사전', gpx: 'GPX에 있던 이름', map: '지도(OSM)의 고개 이름', '': '' };
+const SRC = { star: '스트라바 별표 구간', pop: '스트라바 구간', course: '이 코스에 저장한 이름', mine: '내 사전', edit: '제안을 적용한 이름', base: '기본 사전', gpx: 'GPX에 있던 이름', map: '지도(OSM)의 고개 이름', '': '' };
 function drawList() {
   const L = $('list');
   L.innerHTML = S.climbs.map((c, i) => `<li data-i="${i}" class="${c.on ? '' : 'off'}"><span class="num" style="background:${COL[c.cat]}">${i + 1}</span><div>
 <div class="nm1"><input type="text" id="n${i}" value="${esc(c.name)}" placeholder="이름 입력" maxlength="30" aria-label="${i + 1}번 업힐 이름"><label><input type="checkbox" id="k${i}" ${c.on ? 'checked' : ''}>포함</label></div>
 <div class="st"><b>${km(c.len, 2)}km</b><b>${c.grade.toFixed(1)}%</b><span>+${c.gain.toFixed(0)}m</span><span>${km(c.d0)}km 지점</span><span>100m 최대 ${c.maxGrade.toFixed(0)}%</span><span>${c.cat === '-' ? '등급 외' : c.cat === 'HC' ? 'HC' : c.cat + '등급'} (${Math.round(c.score).toLocaleString()}점)</span></div>
-<div class="src">${c.src ? `<span>${SRC[c.src]}${c.src === 'map' ? ` (코스에서 ${Math.round(c.dist)}m)` : ''}</span>` : `<span class="no">이름 없음</span>`}${c.seg || c.segName ? `<a style="font-weight:700;text-decoration:underline" href="https://www.strava.com/segments/${encodeURIComponent((c.seg || c.segName).id)}" target="_blank" rel="noopener">View on Strava</a>` : ''}${c.parts ? `<span>${c.parts}개 구간을 합침</span>` : ''}<a href="https://map.kakao.com/link/map/${encodeURIComponent((c.name || '업힐' + (i + 1)).replace(/,/g, ' '))},${c.rt.lat.toFixed(6)},${c.rt.lon.toFixed(6)}" target="_blank" rel="noopener">도로 정상 지도로 확인</a>${c.name ? '' : `<a href="${rgUrl(S.region[c.key])}" target="_blank" rel="noopener">라이딩가즈아 ${esc((S.region[c.key] || []).slice(-1)[0] || '')} 코스 보기</a>`}</div>
+<div class="src">${c.src ? `<span>${SRC[c.src]}${c.src === 'pop' && c.seg && c.seg.pop ? ` (${c.seg.pop.toLocaleString()}명 이용)` : ''}${c.src === 'map' ? ` (코스에서 ${Math.round(c.dist)}m)` : ''}</span>` : `<span class="no">이름 없음</span>`}${c.seg || c.segName ? `<a style="font-weight:700;text-decoration:underline" href="https://www.strava.com/segments/${encodeURIComponent((c.seg || c.segName).id)}" target="_blank" rel="noopener">View on Strava</a>` : ''}${c.parts ? `<span>${c.parts}개 구간을 합침</span>` : ''}<a href="https://map.kakao.com/link/map/${encodeURIComponent((c.name || '업힐' + (i + 1)).replace(/,/g, ' '))},${c.rt.lat.toFixed(6)},${c.rt.lon.toFixed(6)}" target="_blank" rel="noopener">도로 정상 지도로 확인</a>${c.name ? '' : `<a href="${rgUrl(S.region[c.key])}" target="_blank" rel="noopener">라이딩가즈아 ${esc((S.region[c.key] || []).slice(-1)[0] || '')} 코스 보기</a>`}</div>
 ${(S.sug[c.key] || []).length ? `<div class="ai"><span>${c.name ? '근처의 다른 이름' : `도로 정상 ${km(c.rt.d)}km 지점, 해발 ${Math.round(c.rt.ele)}m`}</span>${S.sug[c.key].map((g, j) => `<button data-sg="${i}" data-j="${j}">${esc(g.name)}${g.dist ? ` (${Math.round(g.dist)}m)` : ''}</button>`).join('')}</div>` : ''}
 ${S.ai[c.key] ? `<div class="ai"><span>${esc(S.ai[c.key].text)}</span>${S.ai[c.key].name ? `<button data-ai="${i}">‘${esc(S.ai[c.key].name)}’ 적용</button>` : ''}</div>` : ''}</div></li>`).join('') || '<li style="display:block">기준에 맞는 업힐이 없습니다. 감지 범위를 “모든 업힐”로 넓혀 보세요.</li>';
 }
@@ -688,7 +742,18 @@ function summary() {
   const on = S.climbs.filter(c => c.on), n = goodPois().length + S.wpts.filter(w => !w.off).length, bad = S.pois.length - goodPois().length;
   $('osum').textContent = `업힐 ${on.length}개` + (n ? `와 보급소·컷오프 등 지점 ${n}개를` : '의 이름을') + ' 코스 포인트로 넣습니다.' + (on.length && +$('topp').value ? ' 정상 지점도 함께 넣습니다.' : '') + (on.some(c => !c.name) ? ' 이름 없는 업힐은 번호로 들어갑니다.' : '') + (bad ? ` 거리가 비었거나 잘못된 지점 ${bad}개는 빠집니다.` : '');
 }
+/* 이름 없는 업힐에는 겹치는 스트라바 구간 이름을 제안으로 보인다 */
+function segSug() {
+  if (S.pop.length) for (const c of S.climbs) {
+    if (c.name) continue;
+    const l = S.sug[c.key] = S.sug[c.key] || [];
+    for (const s of (S.placed || []).filter(s => Math.min(s.d1, c.d1) - Math.max(s.d0, c.d0) > .4 * s.len && Core.nameWeight(s.seg.name) >= .6).sort((a, b) => Core.nameWeight(b.seg.name) * b.len - Core.nameWeight(a.seg.name) * a.len)) {
+      const n = Core.segTitle(s.seg.name); if (l.filter(x => x.sv).length < 3 && !l.some(x => x.name === n)) l.push({ name: n, sv: 1 });
+    }
+  }
+}
 function render() {
+  segSug();
   $('prof').toggleAttribute('hidden', !S.pts.length);
   const no = S.climbs.filter(c => !c.name).length, on = S.climbs.filter(c => c.on);
   const { h } = S.pts.length ? Core.profile(S.pts, 10, 60) : { h: [] };
@@ -874,13 +939,17 @@ const SV = typeof STRAVA !== 'undefined' && STRAVA ? STRAVA : null, KEEP = 6 * 8
 const OAUTH = 'https://www.strava.com/oauth/', API = 'https://www.strava.com/api/v3/'; /* 2027-06-01 전에 https://api-v3.strava.com 으로 교체 */
 const jget = k => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, jset = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); } catch {} };
 let starBusy = null;
+function starText() {
+  const n = f => S.climbs.filter(c => { const s = c.seg || c.segName; return s && f(s.star !== false); }).length;
+  return `별표한 오르막 ${S.stars.length}개` + (S.pts.length ? `, 이 코스에 ${n(v => v)}개 적용.` + (S.pop.length ? ` 별표 없는 구간 ${n(v => !v)}개 적용.` : '') : '.') + (canRides() ? '' : ' 별표 없는 구간까지 찾으려면 아래 버튼을 눌러 라이딩 기록 읽기를 허용해 주세요.');
+}
 function starUI(m) {
   if (!SV) return;
   const on = !!jget('strava-token'), key = !!(jget('strava-key') && jget('strava-id'));
   $('strava').hidden = false; $('stkey').hidden = on || key; $('stgo').hidden = !on && !key; $('stoff').hidden = !on && !key;
-  $('stgo').textContent = on ? '별표 다시 읽기' : '스트라바 다시 연결'; $('stgo').disabled = !!starBusy;
+  $('stgo').textContent = on ? canRides() ? '스트라바 다시 읽기' : '별표 없는 구간도 찾기' : '스트라바 다시 연결'; $('stgo').disabled = !!starBusy;
   $('cbd').textContent = location.hostname || 'localhost'; $('stsec').placeholder = jget('strava-key') ? '저장되어 있음' : '영문과 숫자 40자';
-  $('stmsg').textContent = m || (!on ? '스트라바에서 별표한 업힐의 구간과 이름을 코스에 씁니다.' : `별표한 오르막 ${S.stars.length}개` + (S.pts.length ? `, 이 코스에 ${S.climbs.filter(c => c.seg || c.segName).length}개 적용` : ''));
+  $('stmsg').textContent = m || (!on ? '별표한 업힐을 먼저 쓰고, 없으면 내가 지난 길의 구간에서 찾습니다.' : starText());
 }
 async function sv(url, opt) {
   const r = await fetch(url, opt), j = await r.json().catch(() => ({}));
@@ -897,7 +966,8 @@ async function reach() {
   const ok = f => f.then(() => true, e => !!e.status);
   return await ok(oauth({ grant_type: 'refresh_token', refresh_token: '-' }, '-')) && await ok(starPage(1, '-'));
 }
-const putToken = t => { if (!t || !t.access_token || !t.refresh_token) throw new Error('token'); jset('strava-token', { a: t.access_token, r: t.refresh_token, x: t.expires_at }); };
+const canRides = () => /activity:read/.test((jget('strava-token') || {}).s || '');
+const putToken = (t, s) => { if (!t || !t.access_token || !t.refresh_token) throw new Error('token'); jset('strava-token', { a: t.access_token, r: t.refresh_token, x: t.expires_at, s: s != null ? s : (jget('strava-token') || {}).s }); };
 async function token() {
   let t = jget('strava-token');
   if (t && t.x * 1000 < Date.now() + 120000) { putToken(await oauth({ grant_type: 'refresh_token', refresh_token: t.r })); t = jget('strava-token'); }
@@ -907,13 +977,13 @@ function connect() {
   const st = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
   try { sessionStorage.setItem('strava-state', st); if (S.gpx && !S.sample) sessionStorage.setItem('strava-gpx', JSON.stringify({ gpx: S.gpx, name: $('cname').value })); } catch {}
   const u = new URL('https://www.strava.com/oauth/authorize');
-  Object.entries({ client_id: jget('strava-id'), redirect_uri: location.origin + location.pathname, response_type: 'code', approval_prompt: 'auto', scope: 'read', state: st }).forEach(([k, v]) => u.searchParams.set(k, v));
+  Object.entries({ client_id: jget('strava-id'), redirect_uri: location.origin + location.pathname, response_type: 'code', approval_prompt: 'auto', scope: 'read,read_all,activity:read', state: st }).forEach(([k, v]) => u.searchParams.set(k, v));
   location.href = u.href;
 }
 function readStars(force) {
   if (!SV || !jget('strava-token') || starBusy) return starBusy;
   const c = jget('strava-stars');
-  if (!force && c && Date.now() - c.t < 36e5) return null;
+  if (!force && c && Date.now() - c.t < 36e5) { readPop(false); return null; }
   return starBusy = (async () => {
     let m; starUI('별표 구간을 읽는 중입니다.');
     try {
@@ -924,12 +994,69 @@ function readStars(force) {
       if (e.status === 400 || e.status === 401) { jset('strava-token', null); m = '스트라바 연결이 끊겼습니다. 다시 연결해 주세요.'; }
       else m = e.status === 429 ? '스트라바 요청 한도를 넘었습니다. 15분 뒤 다시 눌러 주세요.' : '별표 구간을 읽지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.';
     }
-    starBusy = null; analyze(); starUI(m);
+    starBusy = null; analyze(); starUI(m); if (!m) readPop(force);
   })();
+}
+/* ---------- 별표 없는 구간: 내 라이딩 기록과 저장한 경로가 지난 구간에서 찾는다 ---------- */
+let acts = null, popBusy = false;
+const segOf = s => { const ll = v => Array.isArray(v) && v.length === 2 ? { lat: +v[0], lon: +v[1] } : null, a = ll(s && s.start_latlng), b = ll(s && s.end_latlng); return a && b && s.average_grade >= 2 && s.distance >= 400 && !/Run|Walk|Hike/.test(s.activity_type || '') && !s.private ? { id: String(s.id), name: String(s.name || ''), dist: +s.distance, grade: +s.average_grade, a, b, star: false } : null; };
+const covers = (line, c) => [.1, .5, .95].every(f => Core.onLine(Core.at(S.pts, c.d0 + c.len * f), line, 250));
+/* 아직 구간이 없는 업힐을 많이 지난 기록부터 고른다. 업힐마다 두 번까지 */
+function choose(items, need, max) {
+  const left = need.map(() => 2), out = [], pool = items.map(x => ({ x, hit: need.map((c, i) => i).filter(i => covers(x.line, need[i])) })).filter(v => v.hit.length);
+  while (out.length < max && pool.length) {
+    let b = 0, bs = 0; pool.forEach((v, i) => { const s = v.hit.reduce((n, j) => n + (left[j] > 0 ? left[j] : 0), 0); if (s > bs) { bs = s; b = i; } });
+    if (!bs) break;
+    const [v] = pool.splice(b, 1); v.hit.forEach(j => left[j]--); out.push(v.x);
+  }
+  return out;
+}
+async function readPop(force) {
+  if (!SV || !S.pts.length || S.sample || popBusy || !canRides()) return;
+  const src = S.gpx, key = poiKey().slice(10), all = jget('strava-pop') || {}, hit = all[key];
+  if (hit && !force && Date.now() - hit.t < KEEP) { S.pop = hit.list; analyze(); starUI(); return; }
+  popBusy = true; let m;
+  const say = x => { if (S.gpx === src) starUI(x); };
+  try {
+    say('내 라이딩에서 이 코스와 겹치는 기록을 찾는 중입니다.');
+    const get = async u => sv(API + u, { headers: { authorization: 'Bearer ' + await token() } }), need = S.climbs.filter(c => !(c.seg && c.seg.star)), found = new Map();
+    const add = s => { const v = segOf(s); if (v) found.set(v.id, v); };
+    if (need.length) {
+      if (!acts || force) {
+        const l = [];
+        for (let i = 1; i <= 10; i++) {
+          const r = await get(`athlete/activities?per_page=200&page=${i}`);
+          for (const a of r) if (/Ride/.test(a.sport_type || a.type) && !/Virtual/.test(a.sport_type || a.type) && a.map && a.map.summary_polyline) l.push({ id: a.id, line: Core.decode(a.map.summary_polyline) });
+          if (r.length < 200) break;
+        }
+        acts = l;
+      }
+      const pick = choose(acts, need, 12);
+      for (let i = 0; i < pick.length; i++) { say(`겹치는 라이딩에서 구간을 읽는 중입니다. (${i + 1}/${pick.length})`); const d = await get(`activities/${pick[i].id}?include_all_efforts=true`); (d.segment_efforts || []).forEach(e => add(e.segment)); }
+      try {
+        say('저장한 경로에서 구간을 읽는 중입니다.');
+        const me = await get('athlete'), rs = (await get(`athletes/${me.id}/routes?per_page=100`)).filter(r => r.map && (r.map.summary_polyline || r.map.polyline)).map(r => ({ id: r.id_str || String(r.id), line: Core.decode(r.map.summary_polyline || r.map.polyline) }));
+        for (const r of choose(rs, need, 3)) ((await get('routes/' + r.id)).segments || []).forEach(add);
+      } catch (e) { if (e.status === 401 || e.status === 429) throw e; }
+      /* 후보가 겹치는 업힐만 이용자 수를 확인해 많이 타는 구간을 고른다 */
+      const cand = Core.segCands(S.auto, Core.placeSegs([...found.values()], S.pts)), ids = [...new Set(cand.filter(x => cand.some(y => y !== x && y.cov.some(j => x.cov.includes(j)))).map(x => x.s.seg.id))].slice(0, 40);
+      for (let i = 0; i < ids.length; i++) { say(`많이 타는 구간을 고르는 중입니다. (${i + 1}/${ids.length})`); try { const d = await get('segments/' + ids[i]); found.get(ids[i]).pop = d.athlete_count || 0; } catch (e) { if (e.status === 401 || e.status === 429) throw e; } }
+    }
+    if (S.gpx === src) {
+      S.pop = Core.placeSegs([...found.values()], S.pts).map(x => found.get(x.seg.id)).filter((x, i, a) => a.indexOf(x) === i);
+      const o = Object.entries({ ...all, [key]: { t: Date.now(), list: S.pop } }).sort((a, b) => b[1].t - a[1].t).slice(0, 5); jset('strava-pop', Object.fromEntries(o));
+    }
+  } catch (e) {
+    m = e.status === 429 ? '스트라바 요청 한도에 걸려 일부만 읽었습니다. 15분 뒤 다시 눌러 주세요.' : e.status === 401 || e.status === 403 ? '라이딩 기록을 읽을 권한이 없습니다. 연결 해제 후 다시 연결하면서 모든 항목을 허용해 주세요.' : '별표 없는 구간을 읽지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.';
+  }
+  popBusy = false;
+  if (S.gpx !== src) return readPop(false);
+  analyze(); starUI(m);
 }
 async function starBoot() {
   if (!SV) return;
   const c = jget('strava-stars'); if (c && Date.now() - c.t < KEEP && Array.isArray(c.list)) S.stars = c.list; else jset('strava-stars', null);
+  const pc = jget('strava-pop'); if (pc) { const o = Object.entries(pc).filter(([, v]) => v && Date.now() - v.t < KEEP); jset('strava-pop', o.length ? Object.fromEntries(o) : null); }
   const q = new URLSearchParams(location.search), code = q.get('code'), err = q.get('error');
   let m;
   if (code || err) {
@@ -937,11 +1064,11 @@ async function starBoot() {
     let st = null; try { st = sessionStorage.getItem('strava-state'); sessionStorage.removeItem('strava-state'); const g = JSON.parse(sessionStorage.getItem('strava-gpx')); sessionStorage.removeItem('strava-gpx'); if (g) load(g.gpx, g.name + '.gpx'); } catch {}
     if (err) m = '스트라바 연결을 취소했습니다.';
     else if (!st || st !== q.get('state')) m = '연결 확인에 실패했습니다. 다시 연결해 주세요.';
-    else try { putToken(await oauth({ grant_type: 'authorization_code', code })); } catch (e) { if (/client_secret|client_id|application/.test(e.info || '')) { jset('strava-key', null); m = 'Client ID나 Client Secret이 맞지 않습니다. 다시 넣어 주세요.'; } else m = '스트라바 로그인을 마치지 못했습니다. 다시 눌러 주세요.'; }
+    else try { putToken(await oauth({ grant_type: 'authorization_code', code }), q.get('scope') || ''); } catch (e) { if (/client_secret|client_id|application/.test(e.info || '')) { jset('strava-key', null); m = 'Client ID나 Client Secret이 맞지 않습니다. 다시 넣어 주세요.'; } else m = '스트라바 로그인을 마치지 못했습니다. 다시 눌러 주세요.'; }
   }
   analyze(true); starUI(m); if (!m) readStars();
 }
-function disconnect() { const t = jget('strava-token'); jset('strava-token', null); jset('strava-stars', null); S.stars = []; analyze(); starUI('연결을 해제하고 API 정보와 받아 둔 별표 구간을 지웠습니다.'); const k = jget('strava-key'), id = jget('strava-id'); jset('strava-key', null); jset('strava-id', null); if (t && k && id) fetch(OAUTH + 'revoke', { method: 'POST', headers: { authorization: 'Basic ' + btoa(id + ':' + k) }, body: new URLSearchParams({ token: t.r }) }).catch(() => {}); }
+function disconnect() { const t = jget('strava-token'); jset('strava-token', null); jset('strava-stars', null); jset('strava-pop', null); acts = null; S.pop = []; S.stars = []; analyze(); starUI('연결을 해제하고 API 정보와 받아 둔 별표 구간을 지웠습니다.'); const k = jget('strava-key'), id = jget('strava-id'); jset('strava-key', null); jset('strava-id', null); if (t && k && id) fetch(OAUTH + 'revoke', { method: 'POST', headers: { authorization: 'Basic ' + btoa(id + ':' + k) }, body: new URLSearchParams({ token: t.r }) }).catch(() => {}); }
 async function saveKey(e) {
   e.preventDefault();
   const id = $('stid').value.trim(), k = $('stsec').value.trim() || jget('strava-key') || '';
@@ -1016,7 +1143,7 @@ $('bulkadd').onclick = () => {
   $('bulk').value = bad.join('\n');
   $('bmsg').textContent = !out.length && !bad.length ? '추가할 내용을 먼저 적어 주세요.' : `${out.length}개를 추가했습니다.` + (over ? ` ${over}개는 코스보다 멀어 거리를 고쳐야 합니다.` : '') + (bad.length ? ' 거리를 찾지 못한 줄은 남겨 두었습니다.' : '');
 };
-$('stgo').onclick = () => jget('strava-token') ? readStars(true) : connect(); $('stkey').onsubmit = saveKey; $('stoff').onclick = disconnect;
+$('stgo').onclick = () => jget('strava-token') && canRides() ? readStars(true) : connect(); $('stkey').onsubmit = saveKey; $('stoff').onclick = disconnect;
 $('mapbtn').onclick = askMap; $('allbtn').onclick = applyAll; $('aibtn').onclick = askAI; $('save').onclick = () => save('gpx'); $('savefit').onclick = () => save('fit');
 const ro = new ResizeObserver(() => { drawProfile(); drawMap(); }); ro.observe($('prof')); ro.observe($('map'));
 
