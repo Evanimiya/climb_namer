@@ -288,7 +288,7 @@ const Core = (() => {
 
   /* 코스 파일의 지점 이름 → 고개 이름. "벗고개F", "유명산 정상" 같은 정상 표시만 쓰고 출발점(S)과 보급소는 뺀다 */
   function wptName(name) {
-    const n = String(name || '').normalize('NFKC').replace(/\s+>.*$/, '').trim();
+    const n = String(name || '').normalize('NFKC').replace(/(\s+>|\s*@).*$/, '').trim();
     if (/[가-힣)\s]S$|(start|입구|시작)$/i.test(n)) return '';
     const f = /^(.*?[가-힣)])[\s_-]*(F|finish|정상|summit)$/i.exec(n), t = segTitle(f ? f[1] : n);
     if (/[가-힣](고개|재|령|치)( 옛길)?$/.test(t)) return t;
@@ -1179,6 +1179,22 @@ async function saveKey(e) {
   $('stsec').value = ''; jset('strava-key', k); jset('strava-id', id); connect();
 }
 
+/* 보급소·CP 이름을 540 칸에 맞게 줄인다. 정상·업힐 시작·회전이면 ''. Cockpit 540의 PointName.brief()와 함께 고칠 것 */
+function brief(name) {
+  const n = name.trim(), num = re => { const m = re.exec(n), v = m && +(m[1] || m[2]); return v >= 1 && v <= 20 ? v : ''; };
+  if (/k -?[\d.]+%( |$)|[^\x00-\x7f]S$|좌회전|우회전|왼쪽|오른쪽|left|right/i.test(n) && !/[^\x00-\x7f]s$/.test(n)) return '';
+  if (/보급|feed|food|(?<![a-z])aid(?![a-z])/i.test(n)) return num(/(?:보급|feed|food|aid)[a-z소존 #-]*(\d{1,2})(?![\d.:k시])|(?<![\d.:])(\d{1,2})(?:st|nd|rd|th)?(?: *\([^)]*\))?[ 차-]*(?:보급|feed|food|aid)/i) + '보급소';
+  if (/(?<![a-z])(cp|check ?point|체크포인트)(?![a-z])/i.test(n)) return 'CP' + num(/(?:cp|check ?point|체크포인트)[ #-]*(\d{1,2})(?![\d.:k시])|(?<![\d.:])(\d{1,2})(?:st|nd|rd|th)?(?: *\([^)]*\))?[ 차-]*(?:cp|check ?point|체크포인트)/i);
+  if (/컷|cut/i.test(n)) return '컷오프' + num(/(?:컷오프|컷|cut ?off|cut)[ #-]*(\d{1,2})(?![\d.:k시])|(?<![\d.:])(\d{1,2})(?:st|nd|rd|th)?(?: *\([^)]*\))?[ 차-]*(?:컷|cut)/i);
+  if (/정상$|summit/i.test(n) || /[^\x00-\x7f]F$/.test(n)) return '';
+  if (/식수|급수|water/i.test(n)) return '식수';
+  if (/합류/.test(n)) return '합류점';
+  if (/kom/i.test(n)) return /시작|start/i.test(n) ? 'KOM시작' : /종료|finish/i.test(n) ? 'KOM종료' : 'KOM';
+  if (/finish|도착/i.test(n)) return '도착';
+  if (/start|출발/i.test(n)) return '출발';
+  return [...n.replace(/(?!^)\(.*$/, '').replace(/\s+/g, '')].slice(0, 6).join('');
+}
+
 /* ---------- 저장 ---------- */
 const safe = n => n.normalize('NFC').replace(/[^\p{L}\p{N} ._-]/gu, '').replace(/\s+/g, ' ').trim().slice(0, 40) || 'course';
 const showName = () => { $('fname').textContent = S.pts.length ? '저장 파일: ' + PRE + safe($('cname').value.trim() || '코스') + '.gpx' : ''; };
@@ -1194,6 +1210,13 @@ function build(ext) {
     if (!cs.includes(x) || x.sym !== 'Summit') return;
     const j = all.findIndex((y, k) => k > i && cs.includes(y) && y.sym !== 'Summit');
     if (j > i + 1) x.label += ` >${all[j].short} ${km(all[j].start.d - x.start.d)}k`;
+  });
+  /* 540은 바로 다음 기점만 알 수 있으므로, 업힐 지점에는 그 뒤의 보급소·CP 등을 끝에 적는다. FIT 이름 한도(47바이트)를 넘으면 "@F5 0.4k"(5보급소)처럼 줄이고, 그래도 넘으면 뺀다 */
+  if ($('fmt').value === 'full') all.forEach((x, i) => {
+    if (!cs.includes(x)) return;
+    const y = all.slice(i + 1).find(y => !cs.includes(y) && brief(y.label)); if (!y) return;
+    const b = brief(y.label), d = ` ${km(y.start.d - x.start.d)}k`;
+    x.label = [`${x.label} @${b}${d}`, `${x.label}@${b.replace(/^(\d*)보급소$/, 'F$1')}${d}`].find(l => new TextEncoder().encode(l).length <= 47) || x.label;
   });
   return { name: PRE + base + '.' + ext, data: ext === 'fit' ? Core.toFIT(name, Core.thin(S.pts, all), all) : Core.renameGPX(Core.addWptsToGPX(Core.dropWpts(S.gpx, new Set(S.wpts.filter(w => w.off).map(w => w.i))), [...cs, ...ps]), name) };
 }
