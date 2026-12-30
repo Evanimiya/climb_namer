@@ -26,14 +26,23 @@ button,.btn{display:inline-flex;align-items:center;justify-content:center;border
 .file{position:relative}.file input{position:absolute;inset:0;opacity:0;cursor:pointer;height:100%}
 .file:focus-within{outline:3px solid var(--hot);outline-offset:2px}
 .top.over{box-shadow:inset 0 0 0 4px var(--hot)}
-#cinfo{margin-top:10px;font-weight:500}#msg{margin-top:6px;font-weight:700;color:light-dark(#8f1f08,#ffc3ab)}
+.start{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:14px;margin:16px 0 14px}
+.box{background:var(--bg);border-radius:12px;padding:16px;display:grid;gap:10px;align-content:start}.box h2{font-size:19px}.box .hint{font-size:14px;color:var(--sub)}.box .hint a{color:inherit}
+.box form{display:grid;gap:10px}.box form[hidden]{display:none}.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:10px}.two label{font-size:14px;font-weight:500}.two input{margin-top:4px}
+.box summary{text-decoration:underline;text-underline-offset:3px;min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:500}.acts{display:flex;flex-wrap:wrap;gap:8px}.acts:not(:has(button:not([hidden]))),#cinfo:empty,#msg:empty{display:none}
+#cinfo{font-weight:500}#msg{font-weight:700;color:light-dark(#8f1f08,#ffc3ab)}
 #prof{display:block;width:100%;height:300px;margin-top:4px}
 #prof text{font-size:13px;fill:var(--ink)}#prof .nm{font-weight:700}#prof .hit{cursor:pointer}
 </style>
 <header class="top" id="drop"><div class="w">
-<div class="bar"><h1>업힐 네이머</h1><label class="btn go file">GPX 불러오기<input type="file" id="gpxfile" aria-label="GPX 파일 불러오기"></label></div>
-<noscript><p style="margin-top:10px;font-weight:700">이 화면은 미리보기라 기능이 작동하지 않습니다. 자바스크립트를 켜고 사파리나 크롬에서 열어 주세요.</p></noscript><p id="cinfo"></p><p id="msg" role="status"></p></div>
-<svg id="prof" role="img" aria-label="고도 프로필과 업힐 구간"></svg></header>
+<h1>업힐 네이머</h1>
+<div class="start"><section class="box" aria-label="코스 파일"><h2>코스 파일</h2><p class="hint">고도가 들어 있는 GPX를 불러옵니다.</p><label class="btn go file">GPX 불러오기<input type="file" id="gpxfile" aria-label="GPX 파일 불러오기"></label><p id="cinfo"></p><p id="msg" role="status"></p></section>
+<section class="box" id="strava" hidden aria-label="스트라바 연결"><h2>스트라바 별표 업힐 (선택)</h2><p class="hint" id="stmsg" role="status"></p>
+<form id="stkey" hidden><div class="two"><label>Client ID<input id="stid" type="text" inputmode="numeric" autocomplete="off" placeholder="숫자"></label><label>Client Secret<input id="stsec" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></label></div><button class="go" id="stsave">저장하고 연결</button>
+<details><summary>이 값은 어디서 찾나요?</summary><p class="hint"><a href="https://www.strava.com/settings/api" target="_blank" rel="noopener">스트라바 API 설정</a>에 있습니다. API 앱이 없으면 먼저 만들고, Authorization Callback Domain에 <b id="cbd"></b>을 넣습니다.</p></details><p class="hint">두 값은 이 기기의 이 브라우저에만 저장하고 스트라바에만 보냅니다. 여러 사람이 쓰는 기기에는 넣지 마세요.</p></form>
+<div class="acts"><button id="stgo" hidden>별표 다시 읽기</button><button id="stoff" hidden>연결 해제</button></div><p class="hint">Powered by Strava</p></section></div>
+<noscript><p style="margin-top:10px;font-weight:700">이 화면은 미리보기라 기능이 작동하지 않습니다. 자바스크립트를 켜고 사파리나 크롬에서 열어 주세요.</p></noscript></div>
+<svg id="prof" hidden role="img" aria-label="고도 프로필과 업힐 구간"></svg></header>
 
 <style>
 .set{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px;padding-block:20px;border-bottom:1px solid var(--line)}
@@ -46,7 +55,6 @@ button,.btn{display:inline-flex;align-items:center;justify-content:center;border
 <label>이름을 넣을 위치<select id="lead"><option value="0">업힐 시작점</option><option value="100">시작 100m 전</option><option value="200">시작 200m 전</option></select></label>
 <label>정상 지점<select id="topp"><option value="1">정상에도 이름 넣기</option><option value="0">넣지 않기</option></select></label>
 </section>
-<section class="w" id="strava" hidden aria-label="스트라바 연결" style="padding-block:16px;border-bottom:1px solid var(--line)"><div class="bar"><div style="flex:1 1 260px"><b>스트라바 별표 구간</b><p class="sub" id="stmsg" role="status"></p></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button id="stgo"></button><button id="stoff" hidden>연결 해제</button></div></div><form id="stkey" hidden style="margin-top:12px;max-width:560px"><p>처음 한 번만 비밀키를 넣으면 됩니다.</p><ol style="margin:6px 0 10px;padding-left:20px"><li><a href="https://www.strava.com/settings/api" target="_blank" rel="noopener" style="color:inherit">스트라바 API 설정</a>을 열어 Client Secret을 복사합니다.</li><li>아래에 붙여 넣고 저장합니다.</li></ol><label for="stsec" style="font-weight:500">Client Secret</label><input id="stsec" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" style="margin:4px 0 8px"><button class="go" id="stsave">저장하고 연결</button><p class="sub" style="margin-top:8px">비밀키는 이 기기의 이 브라우저에만 저장하고 스트라바에만 보냅니다. 다른 사람과 함께 쓰는 기기에서는 넣지 마세요.</p></form><p class="sub" style="margin-top:6px">Powered by Strava</p></section>
 
 <style>
 .main{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:32px;padding-block:28px}
@@ -480,7 +488,7 @@ const Core = (() => {
 
 const BASE_DICT=[];
 const SAMPLE="";
-const STRAVA={"client": "YOUR_CLIENT_ID"};
+const STRAVA=true;
 if("serviceWorker" in navigator&&location.protocol==="https:")navigator.serviceWorker.register("sw.js").catch(()=>{});
 
 </script>
@@ -681,6 +689,7 @@ function summary() {
   $('osum').textContent = `업힐 ${on.length}개` + (n ? `와 보급소·컷오프 등 지점 ${n}개를` : '의 이름을') + ' 코스 포인트로 넣습니다.' + (on.length && +$('topp').value ? ' 정상 지점도 함께 넣습니다.' : '') + (on.some(c => !c.name) ? ' 이름 없는 업힐은 번호로 들어갑니다.' : '') + (bad ? ` 거리가 비었거나 잘못된 지점 ${bad}개는 빠집니다.` : '');
 }
 function render() {
+  $('prof').toggleAttribute('hidden', !S.pts.length);
   const no = S.climbs.filter(c => !c.name).length, on = S.climbs.filter(c => c.on);
   const { h } = S.pts.length ? Core.profile(S.pts, 10, 60) : { h: [] };
   let up = 0; for (let i = 1; i < h.length; i++) if (h[i] > h[i - 1]) up += h[i] - h[i - 1];
@@ -867,16 +876,18 @@ const jget = k => { try { return JSON.parse(localStorage.getItem(k)); } catch { 
 let starBusy = null;
 function starUI(m) {
   if (!SV) return;
-  const on = !!jget('strava-token');
-  $('strava').hidden = false; $('stoff').hidden = !on; $('stgo').textContent = on ? '별표 다시 읽기' : '스트라바 연결'; $('stgo').disabled = !!starBusy;
-  $('stmsg').textContent = m || (!on ? '연결하면 스트라바에서 별표한 업힐의 구간과 이름을 이 코스에 씁니다.' : `별표한 오르막 ${S.stars.length}개` + (S.pts.length ? `, 이 코스에 ${S.climbs.filter(c => c.seg || c.segName).length}개 적용` : ''));
+  const on = !!jget('strava-token'), key = !!(jget('strava-key') && jget('strava-id'));
+  $('strava').hidden = false; $('stkey').hidden = on || key; $('stgo').hidden = !on && !key; $('stoff').hidden = !on && !key;
+  $('stgo').textContent = on ? '별표 다시 읽기' : '스트라바 다시 연결'; $('stgo').disabled = !!starBusy;
+  $('cbd').textContent = location.hostname || 'localhost'; $('stsec').placeholder = jget('strava-key') ? '저장되어 있음' : '영문과 숫자 40자';
+  $('stmsg').textContent = m || (!on ? '스트라바에서 별표한 업힐의 구간과 이름을 코스에 씁니다.' : `별표한 오르막 ${S.stars.length}개` + (S.pts.length ? `, 이 코스에 ${S.climbs.filter(c => c.seg || c.segName).length}개 적용` : ''));
 }
 async function sv(url, opt) {
   const r = await fetch(url, opt), j = await r.json().catch(() => ({}));
   if (!r.ok) { const e = new Error('HTTP ' + r.status); e.status = r.status; e.info = JSON.stringify(j).toLowerCase(); throw e; }
   return j;
 }
-const oauth = (o, key = jget('strava-key')) => sv(OAUTH + 'token', { method: 'POST', body: new URLSearchParams({ client_id: SV.client, client_secret: key || '', ...o }) });
+const oauth = (o, key = jget('strava-key')) => sv(OAUTH + 'token', { method: 'POST', body: new URLSearchParams({ client_id: jget('strava-id') || '0', client_secret: key || '', ...o }) });
 async function starPage(i, a) {
   const l = await sv(`${API}segments/starred?per_page=200&page=${i}`, { headers: { authorization: 'Bearer ' + a } }), ll = v => Array.isArray(v) && v.length === 2 ? { lat: +v[0], lon: +v[1] } : null;
   return { more: l.length === 200, list: l.filter(s => /Ride/.test(s.activity_type) && s.average_grade >= 2 && ll(s.start_latlng) && ll(s.end_latlng)).map(s => ({ id: String(s.id), name: String(s.name || ''), dist: +s.distance, grade: +s.average_grade, a: ll(s.start_latlng), b: ll(s.end_latlng) })) };
@@ -896,7 +907,7 @@ function connect() {
   const st = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
   try { sessionStorage.setItem('strava-state', st); if (S.gpx && !S.sample) sessionStorage.setItem('strava-gpx', JSON.stringify({ gpx: S.gpx, name: $('cname').value })); } catch {}
   const u = new URL('https://www.strava.com/oauth/authorize');
-  Object.entries({ client_id: SV.client, redirect_uri: location.origin + location.pathname, response_type: 'code', approval_prompt: 'auto', scope: 'read', state: st }).forEach(([k, v]) => u.searchParams.set(k, v));
+  Object.entries({ client_id: jget('strava-id'), redirect_uri: location.origin + location.pathname, response_type: 'code', approval_prompt: 'auto', scope: 'read', state: st }).forEach(([k, v]) => u.searchParams.set(k, v));
   location.href = u.href;
 }
 function readStars(force) {
@@ -925,22 +936,20 @@ async function starBoot() {
     history.replaceState(null, '', location.pathname);
     let st = null; try { st = sessionStorage.getItem('strava-state'); sessionStorage.removeItem('strava-state'); const g = JSON.parse(sessionStorage.getItem('strava-gpx')); sessionStorage.removeItem('strava-gpx'); if (g) load(g.gpx, g.name + '.gpx'); } catch {}
     if (err) m = '스트라바 연결을 취소했습니다.';
-    else if (!st || st !== q.get('state')) m = '연결 확인에 실패했습니다. 스트라바 연결을 다시 눌러 주세요.';
-    else try { putToken(await oauth({ grant_type: 'authorization_code', code })); } catch (e) { if (/client_secret|client_id|application/.test(e.info || '')) { jset('strava-key', null); m = 'Client Secret이 맞지 않습니다. 스트라바 연결을 눌러 다시 넣어 주세요.'; } else m = '스트라바 로그인을 마치지 못했습니다. 다시 눌러 주세요.'; }
+    else if (!st || st !== q.get('state')) m = '연결 확인에 실패했습니다. 다시 연결해 주세요.';
+    else try { putToken(await oauth({ grant_type: 'authorization_code', code })); } catch (e) { if (/client_secret|client_id|application/.test(e.info || '')) { jset('strava-key', null); m = 'Client ID나 Client Secret이 맞지 않습니다. 다시 넣어 주세요.'; } else m = '스트라바 로그인을 마치지 못했습니다. 다시 눌러 주세요.'; }
   }
   analyze(true); starUI(m); if (!m) readStars();
 }
-function disconnect() { const t = jget('strava-token'); jset('strava-token', null); jset('strava-stars', null); S.stars = []; analyze(); starUI('연결을 해제하고 비밀키와 받아 둔 별표 구간을 지웠습니다.'); const k = jget('strava-key'); jset('strava-key', null); if (t && k) fetch(OAUTH + 'revoke', { method: 'POST', headers: { authorization: 'Basic ' + btoa(SV.client + ':' + k) }, body: new URLSearchParams({ token: t.r }) }).catch(() => {}); }
-async function askKey() {
-  if (jget('strava-key')) return connect();
-  $('stkey').hidden = false; starUI('스트라바에 연결할 수 있는지 확인하는 중입니다.');
-  starUI(await reach() ? '스트라바에 연결할 수 있습니다. 비밀키를 넣어 주세요.' : '이 브라우저에서 스트라바에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.');
-}
-function saveKey(e) {
+function disconnect() { const t = jget('strava-token'); jset('strava-token', null); jset('strava-stars', null); S.stars = []; analyze(); starUI('연결을 해제하고 API 정보와 받아 둔 별표 구간을 지웠습니다.'); const k = jget('strava-key'), id = jget('strava-id'); jset('strava-key', null); jset('strava-id', null); if (t && k && id) fetch(OAUTH + 'revoke', { method: 'POST', headers: { authorization: 'Basic ' + btoa(id + ':' + k) }, body: new URLSearchParams({ token: t.r }) }).catch(() => {}); }
+async function saveKey(e) {
   e.preventDefault();
-  const k = $('stsec').value.trim();
+  const id = $('stid').value.trim(), k = $('stsec').value.trim() || jget('strava-key') || '';
+  if (!/^\d{1,12}$/.test(id)) { starUI('Client ID는 숫자입니다. 스트라바 API 설정에서 확인해 주세요.'); return; }
   if (!/^[0-9a-f]{40}$/i.test(k)) { starUI('Client Secret은 영문과 숫자 40자입니다. Access Token이 아닌 Client Secret인지 확인해 주세요.'); return; }
-  $('stsec').value = ''; jset('strava-key', k); connect();
+  starUI('스트라바에 연결하는 중입니다.');
+  if (!await reach()) { starUI('이 브라우저에서 스트라바에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.'); return; }
+  $('stsec').value = ''; jset('strava-key', k); jset('strava-id', id); connect();
 }
 
 /* ---------- 저장 ---------- */
@@ -1007,7 +1016,7 @@ $('bulkadd').onclick = () => {
   $('bulk').value = bad.join('\n');
   $('bmsg').textContent = !out.length && !bad.length ? '추가할 내용을 먼저 적어 주세요.' : `${out.length}개를 추가했습니다.` + (over ? ` ${over}개는 코스보다 멀어 거리를 고쳐야 합니다.` : '') + (bad.length ? ' 거리를 찾지 못한 줄은 남겨 두었습니다.' : '');
 };
-$('stgo').onclick = () => jget('strava-token') ? readStars(true) : askKey(); $('stkey').onsubmit = saveKey; $('stoff').onclick = disconnect;
+$('stgo').onclick = () => jget('strava-token') ? readStars(true) : connect(); $('stkey').onsubmit = saveKey; $('stoff').onclick = disconnect;
 $('mapbtn').onclick = askMap; $('allbtn').onclick = applyAll; $('aibtn').onclick = askAI; $('save').onclick = () => save('gpx'); $('savefit').onclick = () => save('fit');
 const ro = new ResizeObserver(() => { drawProfile(); drawMap(); }); ro.observe($('prof')); ro.observe($('map'));
 
