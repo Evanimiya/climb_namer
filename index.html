@@ -74,14 +74,15 @@ textarea{font:inherit;width:100%;min-height:120px;padding:10px 12px;border-radiu
 .side{align-self:start;position:sticky;top:16px}
 @media(max-width:900px){.main{grid-template-columns:minmax(0,1fr)}.side{position:static}#prof{height:250px}}
 </style>
-<main class="w main"><section><div class="hd"><h2 id="lh">업힐</h2><button id="mapbtn" hidden>지도에서 이름 찾기</button><button id="aibtn" hidden>이름 없는 업힐 AI로 찾기</button></div><p class="sub" id="aimsg" role="status"></p><button id="allbtn" hidden style="margin:8px 0"></button><ol id="list"></ol>
+<main class="w main"><section><div class="hd"><h2 id="lh">업힐</h2><button id="mapbtn" hidden>지도에서 이름 찾기</button><button id="aibtn" hidden>이름 없는 업힐 AI로 찾기</button></div><div class="ai" id="course" hidden style="margin:0 0 10px"><span id="ctext"></span><button id="ctoggle"></button></div><p class="sub" id="aimsg" role="status"></p><button id="allbtn" hidden style="margin:8px 0"></button><ol id="list"></ol>
 <div class="poi"><h2 id="ph">보급소·컷오프 지점</h2><p class="sub" id="pd" style="margin-top:6px"></p>
 <div class="add"><button data-add="food">+ 보급소</button><button data-add="cut">+ 컷오프</button><button data-add="etc">+ 기타 지점</button></div>
 <div id="pois"></div>
 <details id="bulkbox"><summary>여러 지점 한 번에 붙여넣기</summary><label for="bulk" class="sub">한 줄에 하나씩, 거리와 이름을 적습니다.</label><textarea id="bulk" placeholder="14.8 1보급소&#10;50 컷오프 12:30&#10;82km 4보급소"></textarea><button id="bulkadd">목록에 추가</button><p class="sub" id="bmsg" role="status"></p></details>
 <div id="orgs"></div></div></section>
 <section class="side"><svg id="map" role="img" aria-label="코스 경로와 업힐 위치"></svg>
-<details style="margin-top:14px"><summary style="min-height:44px;cursor:pointer;font-weight:500" id="ds">내 이름 사전</summary><p class="sub">이름을 고치면 여기에 저장되고, 다음 코스부터 같은 정상을 지나면 자동으로 붙습니다.</p><label class="btn file" style="margin:10px 0">다른 GPX에서 이름 가져오기<input type="file" id="reffile" multiple aria-label="이름을 가져올 GPX 파일"></label><p class="sub">라이딩가즈아 등에서 받은 GPX에 고개 이름 지점이 있으면 사전에 추가합니다.</p><p class="sub" id="refmsg" role="status"></p><div id="dict"></div></details></section></main>
+<details style="margin-top:14px"><summary style="min-height:44px;cursor:pointer;font-weight:500" id="ds">내 이름 사전</summary><p class="sub">이름을 고치면 여기에 저장되고, 다음 코스부터 같은 정상을 지나면 자동으로 붙습니다.</p><label class="btn file" style="margin:10px 0">다른 GPX에서 이름 가져오기<input type="file" id="reffile" multiple aria-label="이름을 가져올 GPX 파일"></label><p class="sub">라이딩가즈아 등에서 받은 GPX에 고개 이름 지점이 있으면 사전에 추가합니다.</p><p class="sub" id="refmsg" role="status"></p><div id="dict"></div></details>
+<details><summary style="min-height:44px;cursor:pointer;font-weight:500" id="cs">이름을 저장한 코스</summary><p class="sub">같은 길을 같은 방향으로 가는 코스를 불러오면, 파일이 달라도 저장한 업힐 이름을 다시 적용합니다.</p><div id="clist"></div></details></section></main>
 
 <style>
 .out{background:light-dark(#14213a,#0a111b);color:#fff;padding-block:32px}
@@ -201,6 +202,22 @@ const Core = (() => {
     }
     close();
     return out;
+  }
+
+  /* 코스 지문: 등간격 25지점. 파일이나 측점 간격이 달라도 같은 길을 같은 방향으로 가면 같은 코스로 본다 */
+  function courseSig(pts) {
+    const T = pts[pts.length - 1].d;
+    return { total: Math.round(T), p: Array.from({ length: 25 }, (_, i) => { const q = at(pts, T * i / 24); return [+q.lat.toFixed(5), +q.lon.toFixed(5)]; }) };
+  }
+  function sameCourse(sig, pts) {
+    const T = pts[pts.length - 1].d;
+    if (!sig || !Array.isArray(sig.p) || sig.p.length !== 25 || Math.abs(sig.total - T) > T * .03 + 100) return false;
+    let ok = 0;
+    sig.p.forEach(([lat, lon], i) => {
+      const f = i / 24, a = Math.max(0, f - .04) * T, b = Math.min(1, f + .04) * T, stepD = 60;
+      for (let d = a; d <= b; d += stepD) { const q = at(pts, d); if (Math.abs(q.lat - lat) < .003 && hav(q, { lat, lon }) < 150) { ok++; break; } }
+    });
+    return ok >= 23;
   }
 
   /* 도로의 정상: 업힐 끝에서 이어 가며 5m 넘게 내려가기 전까지의 최고점 (최대 900m) */
@@ -388,7 +405,7 @@ const Core = (() => {
     return new Blob([...parts, ...dir, end], { type: 'application/zip' });
   }
 
-  return { roadTop, dropWpts, parseLines, kindOf, snap, renameGPX, thin, zip, hav, prepare, profile, at, detect, match, parseGPX, addWptsToGPX, toFIT, toTCX, esc, category };
+  return { courseSig, sameCourse, roadTop, dropWpts, parseLines, kindOf, snap, renameGPX, thin, zip, hav, prepare, profile, at, detect, match, parseGPX, addWptsToGPX, toFIT, toTCX, esc, category };
 })();
 
 const BASE_DICT=[["벗고개", 37.5704, 127.3902], ["서후고개", 37.5885, 127.4263], ["명달리고개", 37.6123, 127.4316], ["다락재", 37.6497, 127.4375], ["다락재", 37.6589, 127.444], ["곡달산", 37.6505, 127.4659], ["유명산", 37.5905, 127.471], ["뭉우리재", 36.5708, 128.0578], ["학천정고개", 36.6719, 127.9745], ["버리미기재", 36.6903, 127.9524], ["제수리재", 36.7057, 127.9149], ["태성리 업힐", 36.7831, 127.9013], ["이화령", 36.7521, 128.032], ["유곡재", 36.6278, 128.1486], ["물넘어재", 36.4455, 128.1301], ["우산재터널", 36.4866, 128.0829], ["갈령", 36.511, 127.9213], ["백주재", 36.5372, 127.9298], ["바고지재", 36.5675, 128.0391], ["모래재", 36.5392, 128.0215], ["황령재", 36.5293, 128.0119], ["동네실재", 36.5135, 128.0026], ["말구리고개", 37.3485, 127.0554], ["여우고개", 37.3863, 127.0493], ["하오고개", 37.394, 127.0389], ["자하문고개", 37.5924, 126.9661], ["송암 언덕", 37.8483, 127.6908], ["배후령", 37.9937, 127.7908], ["추곡령", 38.0293, 127.8473], ["늘목고개", 38.0032, 127.878], ["부귀고개", 37.9798, 127.8684], ["하우고개", 37.9745, 127.8332], ["배치고개", 38.0031, 127.8159], ["고탄고개", 37.9777, 127.7293], ["살둔재", 37.8323, 128.3783], ["큰깊은고개", 37.8445, 128.4816], ["구룡령", 37.8799, 128.5143], ["조침령", 37.997, 128.5112], ["진흑고개", 37.9753, 128.447], ["쓰리재", 38.0038, 128.3737], ["필례한계령", 38.0924, 128.4077], ["한계령", 38.0976, 128.4057], ["포사고개", 38.0019, 128.3476], ["장승고개(가리산)", 38.0696, 128.3017]];
@@ -402,12 +419,12 @@ const $ = i => document.getElementById(i), NS = 'http://www.w3.org/2000/svg', es
 const COL = { '-': '#b7791f', 4: '#c2600f', 3: '#c93a12', 2: '#a8231f', 1: '#7d1836', HC: '#4f1247' };
 const PRE = '업힐정보_';
 const km = (m, n = 1) => (m / 1000).toFixed(n), key = c => Math.round(c.top.lat * 1e3) + '_' + Math.round(c.top.lon * 1e3) + '_' + Math.round(c.d1 / 200);
-const S = { gpx: null, pts: [], total: 0, wpts: [], climbs: [], edits: {}, off: {}, ai: {}, map: {}, sug: {}, region: {}, mine: [], sample: false, pois: [] };
+const S = { gpx: null, pts: [], total: 0, wpts: [], climbs: [], edits: {}, off: {}, ai: {}, map: {}, sug: {}, region: {}, courses: [], course: null, useCourse: true, mine: [], sample: false, pois: [] };
 const BASE = BASE_DICT.map(([name, lat, lon]) => ({ name, lat, lon, src: 'base' }));
 const KIND = {
   food: { t: '보급소', g: '보', col: '#0b62a8', fit: 4, sym: 'Restaurant', gt: 'FOOD' }, cut: { t: '컷오프', g: '컷', col: '#5b2a86', fit: 0, sym: 'Flag, Blue', gt: 'GENERIC' },
   water: { t: '식수', g: '물', col: '#0a6f7d', fit: 3, sym: 'Drinking Water', gt: 'WATER' }, warn: { t: '주의', g: '!', col: '#14213a', fit: 5, sym: 'Danger Area', gt: 'DANGER' }, etc: { t: '기타', g: '·', col: '#4b5a72', fit: 0, sym: 'Waypoint', gt: 'GENERIC' } };
-let caps = {}, coll = null, busy = false;
+let caps = {}, coll = null, courseColl = null, busy = false;
 
 /* ---------- 이름 결정 ---------- */
 function resolve() {
@@ -415,9 +432,9 @@ function resolve() {
   S.climbs.forEach((c, i) => {
     c.key = key(c);
     const m = Core.match(c, S.mine, S.pts) || Core.match(c, BASE, S.pts) || Core.match(c, gw, S.pts) || S.map[c.key];
-    const e = S.edits[c.key];
+    const cn = S.useCourse ? savedFor(c) : null, e = S.edits[c.key] != null ? S.edits[c.key] : cn && cn.name;
     c.name = e != null ? e : m ? m.name : '';
-    c.src = e ? (S.mine.some(x => x.name === e && Core.hav(x, c.top) < 250) ? 'mine' : 'edit') : e === '' ? '' : m ? m.src : '';
+    c.src = cn && S.edits[c.key] == null && e ? 'course' : e ? (S.mine.some(x => x.name === e && Core.hav(x, c.top) < 250) ? 'mine' : 'edit') : e === '' ? '' : m ? m.src : '';
     c.dist = m && m.dist;
     c.on = !S.off[c.key];
     const nm = c.name || '업힐' + (i + 1);
@@ -432,6 +449,37 @@ function analyze(all) {
   resolve(); render(); if (all === true) drawPois();
 }
 
+/* ---------- 코스별 업힐 이름 기억 ---------- */
+const savedFor = c => S.course && S.course.names.find(n => Core.hav(n, c.top) < 300 && Math.abs(n.f - c.d1 / S.total) < .04);
+const validCourse = x => x && Array.isArray(x.names) && x.sig && Array.isArray(x.sig.p);
+const coursesGet = () => { try { return JSON.parse(localStorage.getItem('climb-courses') || '[]').filter(validCourse); } catch { return []; } };
+const coursesSet = () => { try { localStorage.setItem('climb-courses', JSON.stringify(S.courses.slice(0, 80))); } catch {} };
+function findCourse() { S.course = S.pts.length ? S.courses.find(x => Core.sameCourse(x.sig, S.pts)) || null : null; }
+async function saveCourse(cs) {
+  if (S.sample || !cs.length) return;
+  let x = S.course;
+  if (!x) { x = S.course = { id: 'r' + Date.now().toString(36), sig: Core.courseSig(S.pts), names: [] }; }
+  S.useCourse = true; x.title = $('cname').value.trim().slice(0, 40) || '코스'; x.t = Date.now();
+  for (const [c, name] of cs) {
+    const old = savedFor(c), n = { lat: +c.top.lat.toFixed(5), lon: +c.top.lon.toFixed(5), f: +(c.d1 / S.total).toFixed(4), name };
+    if (old) Object.assign(old, n); else x.names.push(n);
+  }
+  S.courses = [x, ...S.courses.filter(y => y !== x)]; coursesSet();
+  if (courseColl) try { await courseColl.doc(x.id).set({ json: JSON.stringify(x) }); } catch { $('msg').textContent = '이 코스의 이름을 계정에 저장하지 못했습니다. 이 기기에는 저장했습니다.'; }
+}
+async function dropCourse(i) {
+  const [x] = S.courses.splice(i, 1); coursesSet(); if (S.course === x) S.course = null; resolve(); render();
+  if (courseColl) try { await courseColl.doc(x.id).delete(); } catch {}
+}
+function drawCourse() {
+  const n = S.course ? S.climbs.filter(c => savedFor(c)).length : 0;
+  $('course').hidden = !n;
+  $('ctext').textContent = S.useCourse ? `이 코스에 저장한 업힐 이름 ${n}개를 적용했습니다.` : `이 코스에 저장한 업힐 이름이 ${n}개 있습니다.`;
+  $('ctoggle').textContent = S.useCourse ? '적용 해제' : '다시 적용';
+  $('cs').textContent = `이름을 저장한 코스 (${S.courses.length}개)`;
+  $('clist').innerHTML = S.courses.map((x, i) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;border-top:1px solid var(--line);padding:6px 0"><span>${esc(x.title || '코스')}<br><small class="sub">${km(+x.sig.total || 0)}km, 업힐 ${x.names.length}개</small></span><button data-cdel="${i}" aria-label="${esc(x.title || '코스')} 삭제">삭제</button></div>`).join('');
+}
+
 /* ---------- 불러오기 ---------- */
 function load(text, name, edits) {
   const doc = new DOMParser().parseFromString(text, 'application/xml');
@@ -442,6 +490,7 @@ function load(text, name, edits) {
   if (!p.hasEle) throw new Error('고도 정보가 없는 GPX라 업힐을 찾을 수 없습니다. 고도를 포함해 다시 내보낸 파일을 올려 주세요.');
   if (p.total < 500) throw new Error('코스가 500m보다 짧아 업힐을 찾을 수 없습니다.');
   Object.assign(S, { gpx: text, pts: p.pts, total: p.total, wpts: g.wpts.filter(w => !w.climb).map((w, i) => ({ ...w, i, off: false })), edits: edits || {}, off: {}, ai: {}, map: {}, sug: {}, region: {}, sample: false });
+  S.useCourse = true; findCourse();
   for (const x of Core.snap(S.wpts, S.pts)) x.w.d = x.start.d;
   S.pois = [];
   try { const v = JSON.parse(localStorage.getItem(poiKey()) || 'null'); if (v) usePois(v); } catch {}
@@ -537,7 +586,7 @@ function drawMap() {
   });
   el.setAttribute('viewBox', `0 0 ${W} ${H}`); el.innerHTML = s + [...orgPois(), ...goodPois()].map(o => { const [px, py] = pr(o.start).split(',').map(Number); return `<g><title>${esc(o.label)} ${km(o.start.d)}km</title><rect x="${px - 10}" y="${py - 10}" width="20" height="20" rx="4" fill="${o.k.col}" stroke="#fff" stroke-width="1.5"/><text x="${px}" y="${py + 4.5}" text-anchor="middle">${o.k.g}</text></g>`; }).join('') + pins.join('');
 }
-const SRC = { mine: '내 사전', edit: '제안을 적용한 이름', base: '기본 사전', gpx: 'GPX에 있던 이름', map: '지도(OSM)의 고개 이름', '': '' };
+const SRC = { course: '이 코스에 저장한 이름', mine: '내 사전', edit: '제안을 적용한 이름', base: '기본 사전', gpx: 'GPX에 있던 이름', map: '지도(OSM)의 고개 이름', '': '' };
 function drawList() {
   const L = $('list');
   L.innerHTML = S.climbs.map((c, i) => `<li data-i="${i}" class="${c.on ? '' : 'off'}"><span class="num" style="background:${COL[c.cat]}">${i + 1}</span><div>
@@ -556,7 +605,7 @@ function render() {
   const no = S.climbs.filter(c => !c.name).length, on = S.climbs.filter(c => c.on);
   const { h } = S.pts.length ? Core.profile(S.pts, 10, 60) : { h: [] };
   let up = 0; for (let i = 1; i < h.length; i++) if (h[i] > h[i - 1]) up += h[i] - h[i - 1];
-  if (!S.pts.length) { $('cinfo').textContent = ''; $('lh').textContent = '업힐'; $('aibtn').hidden = $('mapbtn').hidden = $('allbtn').hidden = true; $('osum').textContent = 'GPX를 먼저 불러와 주세요.'; $('list').innerHTML = ''; $('save').disabled = $('savefit').disabled = true; drawDict(); return; }
+  if (!S.pts.length) { $('cinfo').textContent = ''; $('lh').textContent = '업힐'; $('aibtn').hidden = $('mapbtn').hidden = $('allbtn').hidden = true; $('osum').textContent = 'GPX를 먼저 불러와 주세요.'; $('list').innerHTML = ''; $('save').disabled = $('savefit').disabled = true; drawDict(); drawCourse(); return; }
   $('cinfo').textContent = (S.sample ? '예시 코스: 동부5고개 (4월 3일 라이딩), ' : '') + `${km(S.total)}km, 상승 ${Math.round(up).toLocaleString()}m`;
   $('lh').textContent = `업힐 ${S.climbs.length}개` + (no ? `, 이름 없음 ${no}개` : '');
   $('aibtn').hidden = !(caps.sample && no); $('aibtn').disabled = busy;
@@ -564,7 +613,7 @@ function render() {
   const ns = S.climbs.filter(c => !c.name && (S.sug[c.key] || []).length).length; $('allbtn').hidden = busy || !ns; $('allbtn').textContent = `첫 번째 제안 모두 적용 (${ns}개)`;
   summary();
   $('save').disabled = $('savefit').disabled = !S.pts.length;
-  drawProfile(); drawMap(); drawList(); drawDict();
+  drawProfile(); drawMap(); drawList(); drawDict(); drawCourse();
 }
 function drawDict() {
   $('ds').textContent = `내 이름 사전 (${S.mine.length}개)`;
@@ -614,7 +663,7 @@ async function forget(i) {
 function rename(i, v) {
   const c = S.climbs[i], name = v.trim().slice(0, 30);
   if (name === c.name) return;
-  S.edits[c.key] = name; delete S.ai[c.key]; delete S.sug[c.key]; remember(c, name); resolve(); render();
+  S.edits[c.key] = name; delete S.ai[c.key]; delete S.sug[c.key]; remember(c, name); saveCourse([[c, name]]); resolve(); render();
 }
 
 /* ---------- 지도(OpenStreetMap Nominatim)에서 이름 찾기 ---------- */
@@ -693,10 +742,12 @@ async function askMap() {
     say(`고개 이름 ${hit}개를 찾아 넣었습니다.` + (sug ? ` ${sug}개는 정확한 고개 이름이 없어 도로 정상의 도로·마을 이름을 제안합니다.` : '') + ' 지도 데이터 © OpenStreetMap 기여자');
   } catch (e) {
     say((hit ? `${hit}개는 찾았지만, ` : '') + '지도 서버에서 답을 받지 못했습니다. 인터넷 연결을 확인하고 몇 분 뒤 다시 눌러 주세요.');
-  } finally { busy = false; resolve(); render(); }
+  } finally { busy = false; saveCourse(t.filter(c => S.map[c.key] && S.edits[c.key] == null).map(c => [c, S.map[c.key].name])); resolve(); render(); }
 }
 function applyAll() {
-  S.climbs.filter(c => !c.name && (S.sug[c.key] || []).length).forEach(c => { const b = S.sug[c.key][0].name, taken = n => S.climbs.some(x => (S.edits[x.key] || x.name) === n && Core.hav(x.rt, c.rt) > 200); let n = b; for (let i = 2; taken(n); i++) n = b + i; S.edits[c.key] = n; delete S.sug[c.key]; delete S.ai[c.key]; });
+  const done = [];
+  S.climbs.filter(c => !c.name && (S.sug[c.key] || []).length).forEach(c => { const b = S.sug[c.key][0].name, taken = n => S.climbs.some(x => (S.edits[x.key] || x.name) === n && Core.hav(x.rt, c.rt) > 200); let n = b; for (let i = 2; taken(n); i++) n = b + i; S.edits[c.key] = n; done.push([c, n]); delete S.sug[c.key]; delete S.ai[c.key]; });
+  saveCourse(done);
   resolve(); render();
 }
 
@@ -774,6 +825,8 @@ $('score').onchange = $('tol').onchange = analyze;
 $('fmt').onchange = () => { resolve(); render(); };
 $('list').addEventListener('change', e => { const m = /^([nk])(\d+)$/.exec(e.target.id); if (!m) return; const i = +m[2]; if (m[1] === 'n') rename(i, e.target.value); else { S.off[S.climbs[i].key] = !e.target.checked; resolve(); render(); } });
 $('list').addEventListener('click', e => { const g = e.target.closest('[data-sg]'); if (g) { const i = +g.dataset.sg; rename(i, S.sug[S.climbs[i].key][+g.dataset.j].name); return; } const b = e.target.closest('[data-ai]'); if (b) { const i = +b.dataset.ai; rename(i, S.ai[S.climbs[i].key].name); } });
+$('ctoggle').onclick = () => { S.useCourse = !S.useCourse; if (!S.useCourse) S.edits = {}; resolve(); render(); };
+$('clist').addEventListener('click', e => { const b = e.target.closest('[data-cdel]'); if (b) dropCourse(+b.dataset.cdel); });
 $('dict').addEventListener('click', e => { const b = e.target.closest('[data-del]'); if (b) forget(+b.dataset.del); });
 for (const id of ['prof', 'map']) $(id).addEventListener('click', e => { const g = e.target.closest('[data-i]'); if (!g) return; const li = $('list').children[g.dataset.i]; document.querySelectorAll('#list .hl').forEach(x => x.classList.remove('hl')); li.classList.add('hl'); li.scrollIntoView({ block: 'center' }); });
 document.querySelector('.poi .add').addEventListener('click', e => { const b = e.target.closest('[data-add]'); if (!b) return; addPoi(b.dataset.add); drawPois(); poiChanged(); $('pm' + (S.pois.length - 1)).focus(); });
@@ -793,7 +846,7 @@ const ro = new ResizeObserver(() => { drawProfile(); drawMap(); }); ro.observe($
 /* ---------- 시작 ---------- */
 const OPT = ['score', 'tol', 'fmt', 'lead'];
 function boot(d) {
-  S.mine = lsGet().filter(valid);
+  S.mine = lsGet().filter(valid); S.courses = coursesGet();
   try { if (d && d.gpx) { load(d.gpx, d.cname || '', d.edits); S.off = d.off || {}; $('cname').value = d.cname || ''; } else { sample(); if (d && d.edits) { S.edits = d.edits; S.off = d.off || {}; } } } catch { sample(); }
   if (d && d.opt) OPT.forEach(k => { if (d.opt[k]) $(k).value = d.opt[k]; });
   if (d && d.poi) usePois(d.poi);
@@ -816,6 +869,10 @@ Promise.all([use('db'), use('user')]).then(async ([db, user]) => {
     const snap = await coll.get(), got = snap.docs.map(x => ({ id: x.id, ...x.data(), src: 'mine' })).filter(valid);
     const extra = S.mine.filter(m => !got.some(g => Core.hav(g, m) < 250));
     S.mine = [...got, ...extra]; lsSet(); resolve(); render();
+    courseColl = db.collection('data/users/' + id + '/lists/courses');
+    const cs = (await courseColl.get()).docs.map(x => { try { return JSON.parse(x.data().json); } catch { return null; } }).filter(validCourse);
+    S.courses = [...cs, ...S.courses.filter(x => !cs.some(y => y.id === x.id))].sort((a, b) => (b.t || 0) - (a.t || 0)); coursesSet();
+    if (!S.sample) findCourse(); resolve(); render();
   } catch {}
 });
 }
