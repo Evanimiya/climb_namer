@@ -93,7 +93,7 @@ textarea{font:inherit;width:100%;min-height:120px;padding:10px 12px;border-radiu
 .out .alt{background:none;color:#fff;border:1px solid #8fa3be;font-weight:500;min-height:44px;margin-top:10px}
 </style>
 <section class="out"><div class="w og"><div><h2>가민으로 내보내기</h2><p class="sub" style="margin:8px 0 14px" id="osum"></p>
-<label for="cname">코스 이름 (15자 이내 권장)</label><input id="cname" type="text" maxlength="40"><button id="save">GPX 저장</button><button id="savefit" class="alt">FIT으로 저장 (이름이 안 뜰 때)</button><p id="smsg" role="status" style="margin-top:10px"></p></div>
+<label for="cname">코스 이름 (15자 이내 권장)</label><input id="cname" type="text" maxlength="40"><p class="sub" id="fname" style="margin:-4px 0 12px"></p><button id="save">GPX 저장</button><button id="savefit" class="alt">FIT으로 저장 (이름이 안 뜰 때)</button><p id="smsg" role="status" style="margin-top:10px"></p></div>
 <div><b>휴대폰에서</b><p style="margin:4px 0 14px">“GPX 저장”을 누르면 공유 메뉴가 열립니다. 파일에 저장하거나 Garmin Connect로 보내세요. Garmin Connect를 거치면 업힐 이름이 빠질 수 있습니다.</p><b>PC에서 (이름을 살리려면 권장)</b><ol><li>엣지를 USB로 PC에 연결합니다.</li><li>저장한 .gpx 파일을 엣지의 Garmin/NewFiles 폴더에 복사합니다.</li><li>연결을 풀고 엣지의 코스 목록에서 불러옵니다.</li></ol>
 <p class="sub" style="margin-top:10px">경로는 원본 그대로 두고 업힐 이름과 추가한 지점만 웨이포인트로 넣습니다.  이름이 안 뜨면 FIT으로 저장해 같은 폴더에 넣으세요.</p></div></div></section>
 <section class="w"><div class="note"><h2>검출 기준</h2><p>가민 공개 기준인 길이 500m 이상, 평균 경사 3% 이상, 업힐 점수(거리 m × 경사 %)를 그대로 적용합니다. 등급은 점수 8,000 / 16,000 / 32,000 / 64,000 / 80,000 초과에 따라 4·3·2·1·HC입니다.</p><p>업힐을 어디서 끊고 합치는지는 가민이 공개하지 않아 자체 방식으로 계산합니다. 그래서 시작점과 개수가 기기의 ClimbPro와 조금 다를 수 있습니다.</p><p class="sub">GPX는 이 브라우저 안에서만 처리합니다.</p></div></section>
@@ -392,6 +392,7 @@ if("serviceWorker" in navigator&&location.protocol==="https:")navigator.serviceW
 {
 const $ = i => document.getElementById(i), NS = 'http://www.w3.org/2000/svg', esc = Core.esc;
 const COL = { '-': '#b7791f', 4: '#c2600f', 3: '#c93a12', 2: '#a8231f', 1: '#7d1836', HC: '#4f1247' };
+const PRE = '업힐정보_';
 const km = (m, n = 1) => (m / 1000).toFixed(n), key = c => Math.round(c.top.lat * 1e3) + '_' + Math.round(c.top.lon * 1e3) + '_' + Math.round(c.d1 / 200);
 const S = { gpx: null, pts: [], total: 0, wpts: [], climbs: [], edits: {}, off: {}, ai: {}, mine: [], sample: false, pois: [] };
 const BASE = BASE_DICT.map(([name, lat, lon]) => ({ name, lat, lon, src: 'base' }));
@@ -436,7 +437,7 @@ function load(text, name, edits) {
   S.pois = [];
   try { const v = JSON.parse(localStorage.getItem(poiKey()) || 'null'); if (v) usePois(v); } catch {}
   $('msg').textContent = p.missing > p.pts.length * .05 ? `고도가 빠진 점 ${p.missing.toLocaleString()}개는 앞뒤 값으로 채웠습니다.` : '';
-  $('cname').value = (name.replace(/\.[^.]+$/, '') || g.name || '코스').slice(0, 40);
+  $('cname').value = (name.normalize('NFC').replace(/\.[^.]+$/, '').replace(new RegExp('^(' + PRE + ')+'), '') || g.name || '코스').slice(0, 40);
   $('smsg').textContent = $('aimsg').textContent = '';
 }
 async function open(f) {
@@ -537,6 +538,7 @@ function drawList() {
 ${S.ai[c.key] ? `<div class="ai"><span>${esc(S.ai[c.key].text)}</span>${S.ai[c.key].name ? `<button data-ai="${i}">‘${esc(S.ai[c.key].name)}’ 적용</button>` : ''}</div>` : ''}</div></li>`).join('') || '<li style="display:block">기준에 맞는 업힐이 없습니다. 감지 범위를 “모든 업힐”로 넓혀 보세요.</li>';
 }
 function summary() {
+  showName();
   const on = S.climbs.filter(c => c.on), n = goodPois().length + S.wpts.filter(w => !w.off).length, bad = S.pois.length - goodPois().length;
   $('osum').textContent = `업힐 ${on.length}개` + (n ? `와 보급소·컷오프 등 지점 ${n}개를` : '의 이름을') + ' 코스 포인트로 넣습니다.' + (on.some(c => !c.name) ? ' 이름 없는 업힐은 번호로 들어갑니다.' : '') + (bad ? ` 거리가 비었거나 잘못된 지점 ${bad}개는 빠집니다.` : '');
 }
@@ -607,11 +609,13 @@ JSON 배열만 출력: [{"id":번호,"name":"이름 또는 빈 문자열","confi
 }
 
 /* ---------- 저장 ---------- */
+const safe = n => n.normalize('NFC').replace(/[^\p{L}\p{N} ._-]/gu, '').replace(/\s+/g, ' ').trim().slice(0, 40) || 'course';
+const showName = () => { $('fname').textContent = S.pts.length ? '저장 파일: ' + PRE + safe($('cname').value.trim() || '코스') + '.gpx' : ''; };
 function build(ext) {
   const name = $('cname').value.trim() || '코스', lead = +$('lead').value;
   const cs = S.climbs.filter(c => c.on).map(c => ({ ...c, start: Core.at(S.pts, Math.max(0, c.d0 - lead)) }));
-  const ps = goodPois(), all = [...cs, ...Core.snap(S.wpts, S.pts), ...ps].sort((a, b) => a.start.d - b.start.d), base = name.replace(/[^\p{L}\p{N} ._-]/gu, '').replace(/\s+/g, ' ').trim().slice(0, 40) || 'course';
-  return { name: base + '.' + ext, data: ext === 'fit' ? Core.toFIT(name, Core.thin(S.pts, all), all) : Core.renameGPX(Core.addWptsToGPX(Core.dropWpts(S.gpx, new Set(S.wpts.filter(w => w.off).map(w => w.i))), [...cs, ...ps]), name) };
+  const ps = goodPois(), all = [...cs, ...Core.snap(S.wpts, S.pts), ...ps].sort((a, b) => a.start.d - b.start.d), base = safe(name);
+  return { name: PRE + base + '.' + ext, data: ext === 'fit' ? Core.toFIT(name, Core.thin(S.pts, all), all) : Core.renameGPX(Core.addWptsToGPX(Core.dropWpts(S.gpx, new Set(S.wpts.filter(w => w.off).map(w => w.i))), [...cs, ...ps]), name) };
 }
 async function save(ext) {
   const EXT = ext.toUpperCase();
@@ -644,6 +648,7 @@ const D = $('drop');
 addEventListener('dragover', e => { e.preventDefault(); D.classList.add('over'); });
 addEventListener('dragleave', e => { if (!e.relatedTarget) D.classList.remove('over'); });
 addEventListener('drop', e => { e.preventDefault(); D.classList.remove('over'); open(e.dataTransfer.files[0]); });
+$('cname').oninput = showName;
 $('score').onchange = $('tol').onchange = analyze;
 $('fmt').onchange = () => { resolve(); render(); };
 $('list').addEventListener('change', e => { const m = /^([nk])(\d+)$/.exec(e.target.id); if (!m) return; const i = +m[2]; if (m[1] === 'n') rename(i, e.target.value); else { S.off[S.climbs[i].key] = !e.target.checked; resolve(); render(); } });
