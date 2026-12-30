@@ -288,7 +288,7 @@ const Core = (() => {
 
   /* 코스 파일의 지점 이름 → 고개 이름. "벗고개F", "유명산 정상" 같은 정상 표시만 쓰고 출발점(S)과 보급소는 뺀다 */
   function wptName(name) {
-    const n = String(name || '').normalize('NFKC').trim();
+    const n = String(name || '').normalize('NFKC').replace(/\s+>.*$/, '').trim();
     if (/[가-힣)\s]S$|(start|입구|시작)$/i.test(n)) return '';
     const f = /^(.*?[가-힣)])[\s_-]*(F|finish|정상|summit)$/i.exec(n), t = segTitle(f ? f[1] : n);
     if (/[가-힣](고개|재|령|치)( 옛길)?$/.test(t)) return t;
@@ -410,6 +410,25 @@ const Core = (() => {
   function endPoint(pts, climb, rt) {
     const gap = rt.d - climb.d1;
     return gap <= 200 || (rt.ele - at(pts, climb.d1).ele) / gap >= .03 ? rt : at(pts, climb.d1);
+  }
+
+  /* 같은 고개를 두 번 넘을 때 이름 맞추기. 이름 없는 쪽은 다른 쪽 이름을 받고, 나중에 반대편에서 오르면 "역"을 붙인다.
+     직접 고친 이름(fixed)은 그대로 둔다 */
+  function twins(pts, climbs, fixed = () => false) {
+    const bare = n => n.replace(/^역(?=.{2,})/, ''), foot = c => at(pts, Math.max(0, c.d1 - 400));
+    climbs.forEach((c, i) => {
+      if (climbs.slice(0, i).some(a => hav(a.top, c.top) < 300)) return;
+      const g = climbs.filter((x, j) => j >= i && hav(x.top, c.top) < 300);
+      if (g.length < 2) return;
+      const src = g.find(x => x.name && fixed(x)) || g.find(x => x.name);
+      if (!src) return;
+      const back = x => hav(foot(x), foot(c)) > 400, base = src !== c && back(src) ? bare(src.name) : src.name;
+      for (const x of g) {
+        if (fixed(x) || (x.name && bare(x.name) !== bare(base))) continue;
+        const n = back(x) ? '역' + bare(base) : base;
+        if (x.name !== n) { if (!x.name) { x.src = src.src; x.dist = src.dist; } x.name = n; }
+      }
+    });
   }
 
   /* 이름 사전 매칭: 정상부 근접도 우선 */
@@ -597,7 +616,7 @@ const Core = (() => {
     return new Blob([...parts, ...dir, end], { type: 'application/zip' });
   }
 
-  return { wptName, segCands, decode, onLine, pickSegs, nameWeight, span, merge, placeSegs, withSegs, segTitle, courseSig, sameCourse, roadTop, endPoint, dropWpts, parseLines, kindOf, snap, renameGPX, thin, zip, hav, prepare, profile, at, detect, match, parseGPX, addWptsToGPX, toFIT, toTCX, esc, category };
+  return { wptName, segCands, decode, onLine, pickSegs, nameWeight, span, merge, placeSegs, withSegs, segTitle, courseSig, sameCourse, roadTop, endPoint, twins, dropWpts, parseLines, kindOf, snap, renameGPX, thin, zip, hav, prepare, profile, at, detect, match, parseGPX, addWptsToGPX, toFIT, toTCX, esc, category };
 })();
 
 const BASE_DICT=[];
@@ -630,8 +649,10 @@ function resolve() {
     c.src = cn && S.edits[c.key] == null && e ? 'course' : e ? (S.mine.some(x => x.name === e && Core.hav(x, c.top) < 250) ? 'mine' : 'edit') : e === '' ? '' : m ? m.src : '';
     c.dist = m && m.dist;
     c.on = !S.off[c.key];
-    const nm = c.name || '업힐' + (i + 1);
-    c.short = nm;
+  });
+  Core.twins(S.pts, S.climbs, c => S.edits[c.key] != null);
+  S.climbs.forEach((c, i) => {
+    c.short = c.name || '업힐' + (i + 1);
     c.label = tag(c);
     c.desc = `${km(c.len, 2)}km, +${c.gain.toFixed(0)}m, 평균 ${c.grade.toFixed(1)}%` + (c.cat === '-' ? '' : `, ${c.cat === 'HC' ? 'HC' : c.cat + '등급'}`);
   });
@@ -1168,6 +1189,12 @@ function build(ext) {
     const nm = c.short; cs.push({ ...c, start: c.end, label: /정상$/.test(nm) ? nm : nm + ' 정상', short: nm, sym: 'Summit', type: 1 });
   }
   const ps = goodPois(), all = [...cs, ...Core.snap(S.wpts, S.pts), ...ps].sort((a, b) => a.start.d - b.start.d), base = safe(name);
+  /* 정상과 다음 업힐 사이에 보급소 등이 있으면 540에는 다음 업힐이 보이지 않으므로 정상 이름에 미리 적는다 */
+  if ($('fmt').value === 'full') all.forEach((x, i) => {
+    if (!cs.includes(x) || x.sym !== 'Summit') return;
+    const j = all.findIndex((y, k) => k > i && cs.includes(y) && y.sym !== 'Summit');
+    if (j > i + 1) x.label += ` >${all[j].short} ${km(all[j].start.d - x.start.d)}k`;
+  });
   return { name: PRE + base + '.' + ext, data: ext === 'fit' ? Core.toFIT(name, Core.thin(S.pts, all), all) : Core.renameGPX(Core.addWptsToGPX(Core.dropWpts(S.gpx, new Set(S.wpts.filter(w => w.off).map(w => w.i))), [...cs, ...ps]), name) };
 }
 /* 휴대폰은 공유 메뉴, PC는 내려받기 */
