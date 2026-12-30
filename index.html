@@ -41,10 +41,12 @@ button,.btn{display:inline-flex;align-items:center;justify-content:center;border
 </style>
 <section class="w set" aria-label="검출 설정">
 <label>가민 업힐 감지 범위<select id="score"><option value="1500">모든 업힐 (점수 1,500 이상)</option><option value="3500" selected>중간·큰 업힐 (3,500, 엣지 기본값)</option><option value="8000">큰 업힐만 (8,000 이상)</option></select></label>
-<label>중간 평지·내리막 처리<select id="tol"><option value="10">잘게 나누기</option><option value="20" selected>보통</option><option value="40">길게 합치기</option></select></label>
+<label>중간 평지·내리막 처리<select id="tol"><option value="10">잘게 나누기</option><option value="20" selected>보통 (쪼개진 업힐은 합치기)</option><option value="40">길게 합치기</option></select></label>
 <label>가민에 표시할 이름<select id="fmt"><option value="full">이름 + 거리·경사</option><option value="name">이름만</option></select></label>
 <label>이름을 넣을 위치<select id="lead"><option value="0">업힐 시작점</option><option value="100">시작 100m 전</option><option value="200">시작 200m 전</option></select></label>
+<label>정상 지점<select id="topp"><option value="1">정상에도 이름 넣기</option><option value="0">넣지 않기</option></select></label>
 </section>
+<section class="w" id="strava" hidden aria-label="스트라바 연결" style="padding-block:16px;border-bottom:1px solid var(--line)"><div class="bar"><div style="flex:1 1 260px"><b>스트라바 별표 구간</b><p class="sub" id="stmsg" role="status"></p></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button id="stgo"></button><button id="stoff" hidden>연결 해제</button></div></div><form id="stkey" hidden style="margin-top:12px;max-width:560px"><p>처음 한 번만 비밀키를 넣으면 됩니다.</p><ol style="margin:6px 0 10px;padding-left:20px"><li><a href="https://www.strava.com/settings/api" target="_blank" rel="noopener" style="color:inherit">스트라바 API 설정</a>을 열어 Client Secret을 복사합니다.</li><li>아래에 붙여 넣고 저장합니다.</li></ol><label for="stsec" style="font-weight:500">Client Secret</label><input id="stsec" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" style="margin:4px 0 8px"><button class="go" id="stsave">저장하고 연결</button><p class="sub" style="margin-top:8px">비밀키는 이 기기의 이 브라우저에만 저장하고 스트라바에만 보냅니다. 다른 사람과 함께 쓰는 기기에서는 넣지 마세요.</p></form><p class="sub" style="margin-top:6px">Powered by Strava</p></section>
 
 <style>
 .main{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:32px;padding-block:28px}
@@ -204,6 +206,74 @@ const Core = (() => {
     return out;
   }
 
+  /* 거리 구간으로 업힐 객체 만들기 */
+  function span(pts, prof, d0, d1) {
+    const { h, step } = prof, n = h.length - 1, a = Math.min(n, Math.round(d0 / step)), b = Math.min(n, Math.round(d1 / step));
+    const len = Math.max(1, d1 - d0), gain = h[b] - h[a], grade = gain / len * 100, score = len * grade, w = Math.round(100 / step);
+    let mx = 0;
+    for (let i = a; i + w <= b; i++) mx = Math.max(mx, (h[i + w] - h[i]) / (w * step) * 100);
+    return { d0, d1, len, gain, grade, maxGrade: mx, score, cat: category(score), h0: h[a], h1: h[b], start: at(pts, d0), top: at(pts, d1) };
+  }
+
+  /* 쪼개진 업힐 합치기: 사이가 600m 이하이고 내리막이 작으며(15m 또는 큰 쪽 상승의 10%), 뒤쪽 정상이 더 높고, 합쳐도 평균 3% 이상 */
+  function merge(pts, climbs, prof = profile(pts, 10, 60)) {
+    const out = [];
+    for (const c of climbs) {
+      const a = out[out.length - 1];
+      if (a && c.d0 - a.d1 <= 600 && a.h1 - c.h0 <= Math.max(15, .1 * Math.max(a.gain, c.gain)) && c.h1 > a.h1 && (c.h1 - a.h0) / (c.d1 - a.d0) >= .03)
+        out[out.length - 1] = { ...span(pts, prof, a.d0, c.d1), parts: (a.parts || 1) + (c.parts || 1) };
+      else out.push(c);
+    }
+    return out;
+  }
+
+  /* 별표 구간이 코스 위 어디인지: 시작점과 끝점을 순서대로 지나고 그 사이 거리가 구간 길이와 비슷해야 한다 */
+  function placeSegs(segs, pts, prof = profile(pts, 10, 60)) {
+    const T = pts[pts.length - 1].d, st = 20, line = [], out = [];
+    for (let d = 0; d <= T; d += st) line.push(at(pts, d));
+    const near = (q, max) => { const r = []; line.forEach((p, i) => { if (Math.abs(p.lat - q.lat) > .001) return; const m = hav(p, q); if (m <= max) r.push([i, m]); }); return r; };
+    for (const s of segs) {
+      if (!(s.dist >= 300) || !(s.grade >= 2)) continue;
+      const A = near(s.a, 80), B = near(s.b, 80), tol = Math.max(120, s.dist * .06), best = [];
+      for (const [i, m] of A) for (const [j, n] of B) {
+        if (j <= i) continue;
+        const e = Math.abs((j - i) * st - s.dist); if (e > tol) continue;
+        const cost = m + n + e / 4, k = best.findIndex(x => Math.abs(x.i - i) * st < s.dist / 2);
+        if (k < 0) best.push({ i, j, cost }); else if (cost < best[k].cost) best[k] = { i, j, cost };
+      }
+      for (const x of best) { const c = span(pts, prof, x.i * st, x.j * st); if (c.gain > 0 && c.grade >= 2) out.push({ ...c, seg: { id: s.id, name: s.name } }); }
+    }
+    return out;
+  }
+
+  /* 별표 구간을 우선하고 나머지는 자동 검출로 채운다 */
+  function withSegs(climbs, placed) {
+    const ov = (a, b) => Math.max(0, Math.min(a.d1, b.d1) - Math.max(a.d0, b.d0)), keep = [];
+    for (const s of [...placed].sort((a, b) => b.len - a.len)) if (!keep.some(k => ov(k, s) > .5 * s.len)) keep.push(s);
+    let auto = climbs.map(c => ({ ...c }));
+    const use = keep.filter(s => {
+      /* 긴 업힐의 일부만 별표한 경우: 구간은 긴 쪽을 두고, 정상이 같으면 이름만 가져온다 */
+      const big = auto.find(c => ov(c, s) >= .7 * s.len && ov(c, s) < .5 * c.len);
+      if (!big) return true;
+      if (Math.abs(big.d1 - s.d1) < 300 && !big.segName) big.segName = s.seg;
+      return false;
+    });
+    auto = auto.filter(c => !use.some(s => ov(c, s) >= .5 * c.len));
+    return [...auto, ...use].sort((a, b) => a.d0 - b.d0);
+  }
+
+  /* "구룡령 업힐 by 애이든" → "구룡령" */
+  function segTitle(name) {
+    const full = String(name || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+    let s = full.replace(/[([{<【][^)\]}>】]*[)\]}>】]/g, ' ').replace(/\s+by\s.*$/i, ' ').replace(/[_|~→]+|\s[-–/]\s/g, ' ');
+    const junk = /^(업힐|힐클라임|힐클라이밍|클라임|오르막|풀코스|풀|공식|구간|정석|kom|qom|tt|itt|climb|climbing|hill|hillclimb|uphill|full|official|segment|strava|#?\d+(\.\d+)?(k|km|m|%)?)$/i;
+    let t = s.split(' ').filter(Boolean);
+    while (t.length > 1 && junk.test(t[t.length - 1])) t.pop();
+    while (t.length > 1 && junk.test(t[0])) t.shift();
+    s = t.join(' ').replace(/(?<=[가-힣]{2})(업힐|힐클라임)$/, '').trim();
+    return (s && !junk.test(s) ? s : full).slice(0, 30);
+  }
+
   /* 코스 지문: 등간격 25지점. 파일이나 측점 간격이 달라도 같은 길을 같은 방향으로 가면 같은 코스로 본다 */
   function courseSig(pts) {
     const T = pts[pts.length - 1].d;
@@ -250,7 +320,7 @@ const Core = (() => {
     let nodes = all('trkpt');
     if (!nodes.length) nodes = all('rtept');
     const raw = nodes.map(e => ({ lat: num(e.getAttribute('lat')), lon: num(e.getAttribute('lon')), ele: num(kid(e, 'ele')) }));
-    const wpts = all('wpt').map(e => ({ lat: num(e.getAttribute('lat')), lon: num(e.getAttribute('lon')), name: kid(e, 'name') || '', climb: kid(e, 'type') === 'Climb' }));
+    const wpts = all('wpt').map(e => ({ lat: num(e.getAttribute('lat')), lon: num(e.getAttribute('lon')), name: kid(e, 'name') || '', climb: kid(e, 'type') === 'Climb', sym: kid(e, 'sym') || '' }));
     const holder = all('trk')[0] || all('rte')[0] || all('metadata')[0];
     return { raw, wpts, name: (holder && kid(holder, 'name')) || '' };
   }
@@ -405,11 +475,12 @@ const Core = (() => {
     return new Blob([...parts, ...dir, end], { type: 'application/zip' });
   }
 
-  return { courseSig, sameCourse, roadTop, dropWpts, parseLines, kindOf, snap, renameGPX, thin, zip, hav, prepare, profile, at, detect, match, parseGPX, addWptsToGPX, toFIT, toTCX, esc, category };
+  return { span, merge, placeSegs, withSegs, segTitle, courseSig, sameCourse, roadTop, dropWpts, parseLines, kindOf, snap, renameGPX, thin, zip, hav, prepare, profile, at, detect, match, parseGPX, addWptsToGPX, toFIT, toTCX, esc, category };
 })();
 
-const BASE_DICT=[["벗고개", 37.5704, 127.3902], ["서후고개", 37.5885, 127.4263], ["명달리고개", 37.6123, 127.4316], ["다락재", 37.6497, 127.4375], ["다락재", 37.6589, 127.444], ["곡달산", 37.6505, 127.4659], ["유명산", 37.5905, 127.471], ["뭉우리재", 36.5708, 128.0578], ["학천정고개", 36.6719, 127.9745], ["버리미기재", 36.6903, 127.9524], ["제수리재", 36.7057, 127.9149], ["태성리 업힐", 36.7831, 127.9013], ["이화령", 36.7521, 128.032], ["유곡재", 36.6278, 128.1486], ["물넘어재", 36.4455, 128.1301], ["우산재터널", 36.4866, 128.0829], ["갈령", 36.511, 127.9213], ["백주재", 36.5372, 127.9298], ["바고지재", 36.5675, 128.0391], ["모래재", 36.5392, 128.0215], ["황령재", 36.5293, 128.0119], ["동네실재", 36.5135, 128.0026], ["말구리고개", 37.3485, 127.0554], ["여우고개", 37.3863, 127.0493], ["하오고개", 37.394, 127.0389], ["자하문고개", 37.5924, 126.9661], ["송암 언덕", 37.8483, 127.6908], ["배후령", 37.9937, 127.7908], ["추곡령", 38.0293, 127.8473], ["늘목고개", 38.0032, 127.878], ["부귀고개", 37.9798, 127.8684], ["하우고개", 37.9745, 127.8332], ["배치고개", 38.0031, 127.8159], ["고탄고개", 37.9777, 127.7293], ["살둔재", 37.8323, 128.3783], ["큰깊은고개", 37.8445, 128.4816], ["구룡령", 37.8799, 128.5143], ["조침령", 37.997, 128.5112], ["진흑고개", 37.9753, 128.447], ["쓰리재", 38.0038, 128.3737], ["필례한계령", 38.0924, 128.4077], ["한계령", 38.0976, 128.4057], ["포사고개", 38.0019, 128.3476], ["장승고개(가리산)", 38.0696, 128.3017]];
+const BASE_DICT=[];
 const SAMPLE="";
+const STRAVA={"client": "YOUR_CLIENT_ID"};
 if("serviceWorker" in navigator&&location.protocol==="https:")navigator.serviceWorker.register("sw.js").catch(()=>{});
 
 </script>
@@ -419,7 +490,7 @@ const $ = i => document.getElementById(i), NS = 'http://www.w3.org/2000/svg', es
 const COL = { '-': '#b7791f', 4: '#c2600f', 3: '#c93a12', 2: '#a8231f', 1: '#7d1836', HC: '#4f1247' };
 const PRE = '업힐정보_';
 const km = (m, n = 1) => (m / 1000).toFixed(n), key = c => Math.round(c.top.lat * 1e3) + '_' + Math.round(c.top.lon * 1e3) + '_' + Math.round(c.d1 / 200);
-const S = { gpx: null, pts: [], total: 0, wpts: [], climbs: [], edits: {}, off: {}, ai: {}, map: {}, sug: {}, region: {}, courses: [], course: null, useCourse: true, mine: [], sample: false, pois: [] };
+const S = { gpx: null, pts: [], total: 0, wpts: [], climbs: [], edits: {}, off: {}, ai: {}, map: {}, sug: {}, region: {}, stars: [], courses: [], course: null, useCourse: true, mine: [], sample: false, pois: [] };
 const BASE = BASE_DICT.map(([name, lat, lon]) => ({ name, lat, lon, src: 'base' }));
 const KIND = {
   food: { t: '보급소', g: '보', col: '#0b62a8', fit: 4, sym: 'Restaurant', gt: 'FOOD' }, cut: { t: '컷오프', g: '컷', col: '#5b2a86', fit: 0, sym: 'Flag, Blue', gt: 'GENERIC' },
@@ -431,7 +502,7 @@ function resolve() {
   const gw = S.wpts.filter(w => /재$|고개|령$|치$|업힐|climb|pass/i.test(w.name)).map(w => ({ ...w, src: 'gpx', r: 200 }));
   S.climbs.forEach((c, i) => {
     c.key = key(c);
-    const m = Core.match(c, S.mine, S.pts) || Core.match(c, BASE, S.pts) || Core.match(c, gw, S.pts) || S.map[c.key];
+    const m = Core.match(c, S.mine, S.pts) || starName(c) || Core.match(c, BASE, S.pts) || Core.match(c, gw, S.pts) || S.map[c.key];
     const cn = S.useCourse ? savedFor(c) : null, e = S.edits[c.key] != null ? S.edits[c.key] : cn && cn.name;
     c.name = e != null ? e : m ? m.name : '';
     c.src = cn && S.edits[c.key] == null && e ? 'course' : e ? (S.mine.some(x => x.name === e && Core.hav(x, c.top) < 250) ? 'mine' : 'edit') : e === '' ? '' : m ? m.src : '';
@@ -443,9 +514,17 @@ function resolve() {
     c.desc = `${km(c.len, 2)}km, +${c.gain.toFixed(0)}m, 평균 ${c.grade.toFixed(1)}%` + (c.cat === '-' ? '' : `, ${c.cat === 'HC' ? 'HC' : c.cat + '등급'}`);
   });
 }
+const starName = c => { const s = c.seg || c.segName; return s ? { name: Core.segTitle(s.name), src: 'star' } : null; };
 function analyze(all) {
-  S.climbs = S.pts.length ? Core.detect(S.pts, { minScore: +$('score').value, tol: +$('tol').value }) : [];
-  if (S.climbs.length) { const pf = Core.profile(S.pts, 10, 60); S.climbs.forEach(c => { c.rt = Core.roadTop(S.pts, c, pf); }); }
+  S.climbs = [];
+  if (S.pts.length) {
+    const pf = Core.profile(S.pts, 10, 60), tol = +$('tol').value, min = +$('score').value;
+    let a = Core.detect(S.pts, { minScore: tol >= 20 ? Math.min(min, 1500) : min, tol });
+    /* 합치면 기준을 넘는 조각도 살리려고 합친 다음에 점수로 거른다 */
+    if (tol >= 20) a = Core.merge(S.pts, a, pf).filter(c => c.score >= min);
+    S.climbs = Core.withSegs(a, Core.placeSegs(S.stars, S.pts, pf));
+    S.climbs.forEach(c => { c.rt = c.seg ? c.top : Core.roadTop(S.pts, c, pf); });
+  }
   resolve(); render(); if (all === true) drawPois();
 }
 
@@ -501,7 +580,7 @@ function load(text, name, edits) {
 async function open(f) {
   if (!f) return;
   $('msg').textContent = '읽는 중입니다.';
-  try { load(await f.text(), f.name); analyze(true); } catch (e) { $('msg').textContent = e.message; }
+  try { load(await f.text(), f.name); analyze(true); starUI(); readStars(); } catch (e) { $('msg').textContent = e.message; }
 }
 function sample() {
   if (!SAMPLE) { $('msg').textContent = 'GPX 파일을 불러오면 업힐을 찾아 드립니다.'; return; }
@@ -586,20 +665,20 @@ function drawMap() {
   });
   el.setAttribute('viewBox', `0 0 ${W} ${H}`); el.innerHTML = s + [...orgPois(), ...goodPois()].map(o => { const [px, py] = pr(o.start).split(',').map(Number); return `<g><title>${esc(o.label)} ${km(o.start.d)}km</title><rect x="${px - 10}" y="${py - 10}" width="20" height="20" rx="4" fill="${o.k.col}" stroke="#fff" stroke-width="1.5"/><text x="${px}" y="${py + 4.5}" text-anchor="middle">${o.k.g}</text></g>`; }).join('') + pins.join('');
 }
-const SRC = { course: '이 코스에 저장한 이름', mine: '내 사전', edit: '제안을 적용한 이름', base: '기본 사전', gpx: 'GPX에 있던 이름', map: '지도(OSM)의 고개 이름', '': '' };
+const SRC = { star: '스트라바 별표 구간', course: '이 코스에 저장한 이름', mine: '내 사전', edit: '제안을 적용한 이름', base: '기본 사전', gpx: 'GPX에 있던 이름', map: '지도(OSM)의 고개 이름', '': '' };
 function drawList() {
   const L = $('list');
   L.innerHTML = S.climbs.map((c, i) => `<li data-i="${i}" class="${c.on ? '' : 'off'}"><span class="num" style="background:${COL[c.cat]}">${i + 1}</span><div>
 <div class="nm1"><input type="text" id="n${i}" value="${esc(c.name)}" placeholder="이름 입력" maxlength="30" aria-label="${i + 1}번 업힐 이름"><label><input type="checkbox" id="k${i}" ${c.on ? 'checked' : ''}>포함</label></div>
 <div class="st"><b>${km(c.len, 2)}km</b><b>${c.grade.toFixed(1)}%</b><span>+${c.gain.toFixed(0)}m</span><span>${km(c.d0)}km 지점</span><span>100m 최대 ${c.maxGrade.toFixed(0)}%</span><span>${c.cat === '-' ? '등급 외' : c.cat === 'HC' ? 'HC' : c.cat + '등급'} (${Math.round(c.score).toLocaleString()}점)</span></div>
-<div class="src">${c.src ? `<span>${SRC[c.src]}${c.src === 'map' ? ` (코스에서 ${Math.round(c.dist)}m)` : ''}</span>` : `<span class="no">이름 없음</span>`}<a href="https://map.kakao.com/link/map/${encodeURIComponent((c.name || '업힐' + (i + 1)).replace(/,/g, ' '))},${c.rt.lat.toFixed(6)},${c.rt.lon.toFixed(6)}" target="_blank" rel="noopener">도로 정상 지도로 확인</a>${c.name ? '' : `<a href="${rgUrl(S.region[c.key])}" target="_blank" rel="noopener">라이딩가즈아 ${esc((S.region[c.key] || []).slice(-1)[0] || '')} 코스 보기</a>`}</div>
+<div class="src">${c.src ? `<span>${SRC[c.src]}${c.src === 'map' ? ` (코스에서 ${Math.round(c.dist)}m)` : ''}</span>` : `<span class="no">이름 없음</span>`}${c.seg || c.segName ? `<a style="font-weight:700;text-decoration:underline" href="https://www.strava.com/segments/${encodeURIComponent((c.seg || c.segName).id)}" target="_blank" rel="noopener">View on Strava</a>` : ''}${c.parts ? `<span>${c.parts}개 구간을 합침</span>` : ''}<a href="https://map.kakao.com/link/map/${encodeURIComponent((c.name || '업힐' + (i + 1)).replace(/,/g, ' '))},${c.rt.lat.toFixed(6)},${c.rt.lon.toFixed(6)}" target="_blank" rel="noopener">도로 정상 지도로 확인</a>${c.name ? '' : `<a href="${rgUrl(S.region[c.key])}" target="_blank" rel="noopener">라이딩가즈아 ${esc((S.region[c.key] || []).slice(-1)[0] || '')} 코스 보기</a>`}</div>
 ${(S.sug[c.key] || []).length ? `<div class="ai"><span>${c.name ? '근처의 다른 이름' : `도로 정상 ${km(c.rt.d)}km 지점, 해발 ${Math.round(c.rt.ele)}m`}</span>${S.sug[c.key].map((g, j) => `<button data-sg="${i}" data-j="${j}">${esc(g.name)}${g.dist ? ` (${Math.round(g.dist)}m)` : ''}</button>`).join('')}</div>` : ''}
 ${S.ai[c.key] ? `<div class="ai"><span>${esc(S.ai[c.key].text)}</span>${S.ai[c.key].name ? `<button data-ai="${i}">‘${esc(S.ai[c.key].name)}’ 적용</button>` : ''}</div>` : ''}</div></li>`).join('') || '<li style="display:block">기준에 맞는 업힐이 없습니다. 감지 범위를 “모든 업힐”로 넓혀 보세요.</li>';
 }
 function summary() {
   showName();
   const on = S.climbs.filter(c => c.on), n = goodPois().length + S.wpts.filter(w => !w.off).length, bad = S.pois.length - goodPois().length;
-  $('osum').textContent = `업힐 ${on.length}개` + (n ? `와 보급소·컷오프 등 지점 ${n}개를` : '의 이름을') + ' 코스 포인트로 넣습니다.' + (on.some(c => !c.name) ? ' 이름 없는 업힐은 번호로 들어갑니다.' : '') + (bad ? ` 거리가 비었거나 잘못된 지점 ${bad}개는 빠집니다.` : '');
+  $('osum').textContent = `업힐 ${on.length}개` + (n ? `와 보급소·컷오프 등 지점 ${n}개를` : '의 이름을') + ' 코스 포인트로 넣습니다.' + (on.length && +$('topp').value ? ' 정상 지점도 함께 넣습니다.' : '') + (on.some(c => !c.name) ? ' 이름 없는 업힐은 번호로 들어갑니다.' : '') + (bad ? ` 거리가 비었거나 잘못된 지점 ${bad}개는 빠집니다.` : '');
 }
 function render() {
   const no = S.climbs.filter(c => !c.name).length, on = S.climbs.filter(c => c.on);
@@ -642,6 +721,7 @@ async function importNames(files) {
       const g = Core.parseGPX(doc), pts = Core.prepare(g.raw), cs = pts.hasEle && pts.total > 500 ? Core.detect(pts.pts, { minScore: 1500 }) : [];
       for (const w of g.wpts) {
         let n = w.name.trim(), at = w;
+        if (w.climb && w.sym === 'Summit') continue;
         if (w.climb) { n = n.replace(/\s+[\d.]+k\s+\d+%$/, ''); const c = cs.find(x => Core.hav(x.start, w) < 300); if (!c || /^업힐\d+$/.test(n)) continue; at = c.top; }
         else if (!PASS.test(n) || /보급|컷오프|cut|cp\s*\d|시작|종료/i.test(n)) continue;
         else n = n.replace(/\s*(정상|입구)\s*$/, '');
@@ -779,12 +859,99 @@ JSON 배열만 출력: [{"id":번호,"name":"이름 또는 빈 문자열","confi
   busy = false; render();
 }
 
+/* ---------- 스트라바 별표 구간 ---------- */
+/* 비밀키는 이 기기에만 둔다. 받은 구간은 최대 6일만 두고, 코스를 열 때 새로 읽는다 */
+const SV = typeof STRAVA !== 'undefined' && STRAVA ? STRAVA : null, KEEP = 6 * 864e5;
+const OAUTH = 'https://www.strava.com/oauth/', API = 'https://www.strava.com/api/v3/'; /* 2027-06-01 전에 https://api-v3.strava.com 으로 교체 */
+const jget = k => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, jset = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+let starBusy = null;
+function starUI(m) {
+  if (!SV) return;
+  const on = !!jget('strava-token');
+  $('strava').hidden = false; $('stoff').hidden = !on; $('stgo').textContent = on ? '별표 다시 읽기' : '스트라바 연결'; $('stgo').disabled = !!starBusy;
+  $('stmsg').textContent = m || (!on ? '연결하면 스트라바에서 별표한 업힐의 구간과 이름을 이 코스에 씁니다.' : `별표한 오르막 ${S.stars.length}개` + (S.pts.length ? `, 이 코스에 ${S.climbs.filter(c => c.seg || c.segName).length}개 적용` : ''));
+}
+async function sv(url, opt) {
+  const r = await fetch(url, opt), j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error('HTTP ' + r.status); e.status = r.status; e.info = JSON.stringify(j).toLowerCase(); throw e; }
+  return j;
+}
+const oauth = (o, key = jget('strava-key')) => sv(OAUTH + 'token', { method: 'POST', body: new URLSearchParams({ client_id: SV.client, client_secret: key || '', ...o }) });
+async function starPage(i, a) {
+  const l = await sv(`${API}segments/starred?per_page=200&page=${i}`, { headers: { authorization: 'Bearer ' + a } }), ll = v => Array.isArray(v) && v.length === 2 ? { lat: +v[0], lon: +v[1] } : null;
+  return { more: l.length === 200, list: l.filter(s => /Ride/.test(s.activity_type) && s.average_grade >= 2 && ll(s.start_latlng) && ll(s.end_latlng)).map(s => ({ id: String(s.id), name: String(s.name || ''), dist: +s.distance, grade: +s.average_grade, a: ll(s.start_latlng), b: ll(s.end_latlng) })) };
+}
+/* 이 브라우저에서 스트라바에 직접 닿는지: 열쇠 없이 물어 거절 응답이 읽히면 정상 */
+async function reach() {
+  const ok = f => f.then(() => true, e => !!e.status);
+  return await ok(oauth({ grant_type: 'refresh_token', refresh_token: '-' }, '-')) && await ok(starPage(1, '-'));
+}
+const putToken = t => { if (!t || !t.access_token || !t.refresh_token) throw new Error('token'); jset('strava-token', { a: t.access_token, r: t.refresh_token, x: t.expires_at }); };
+async function token() {
+  let t = jget('strava-token');
+  if (t && t.x * 1000 < Date.now() + 120000) { putToken(await oauth({ grant_type: 'refresh_token', refresh_token: t.r })); t = jget('strava-token'); }
+  return t && t.a;
+}
+function connect() {
+  const st = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
+  try { sessionStorage.setItem('strava-state', st); if (S.gpx && !S.sample) sessionStorage.setItem('strava-gpx', JSON.stringify({ gpx: S.gpx, name: $('cname').value })); } catch {}
+  const u = new URL('https://www.strava.com/oauth/authorize');
+  Object.entries({ client_id: SV.client, redirect_uri: location.origin + location.pathname, response_type: 'code', approval_prompt: 'auto', scope: 'read', state: st }).forEach(([k, v]) => u.searchParams.set(k, v));
+  location.href = u.href;
+}
+function readStars(force) {
+  if (!SV || !jget('strava-token') || starBusy) return starBusy;
+  const c = jget('strava-stars');
+  if (!force && c && Date.now() - c.t < 36e5) return null;
+  return starBusy = (async () => {
+    let m; starUI('별표 구간을 읽는 중입니다.');
+    try {
+      const a = await token(), list = [];
+      for (let i = 1; i <= 10; i++) { const r = await starPage(i, a); list.push(...r.list); if (!r.more) break; }
+      S.stars = list; jset('strava-stars', { t: Date.now(), list });
+    } catch (e) {
+      if (e.status === 400 || e.status === 401) { jset('strava-token', null); m = '스트라바 연결이 끊겼습니다. 다시 연결해 주세요.'; }
+      else m = e.status === 429 ? '스트라바 요청 한도를 넘었습니다. 15분 뒤 다시 눌러 주세요.' : '별표 구간을 읽지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.';
+    }
+    starBusy = null; analyze(); starUI(m);
+  })();
+}
+async function starBoot() {
+  if (!SV) return;
+  const c = jget('strava-stars'); if (c && Date.now() - c.t < KEEP && Array.isArray(c.list)) S.stars = c.list; else jset('strava-stars', null);
+  const q = new URLSearchParams(location.search), code = q.get('code'), err = q.get('error');
+  let m;
+  if (code || err) {
+    history.replaceState(null, '', location.pathname);
+    let st = null; try { st = sessionStorage.getItem('strava-state'); sessionStorage.removeItem('strava-state'); const g = JSON.parse(sessionStorage.getItem('strava-gpx')); sessionStorage.removeItem('strava-gpx'); if (g) load(g.gpx, g.name + '.gpx'); } catch {}
+    if (err) m = '스트라바 연결을 취소했습니다.';
+    else if (!st || st !== q.get('state')) m = '연결 확인에 실패했습니다. 스트라바 연결을 다시 눌러 주세요.';
+    else try { putToken(await oauth({ grant_type: 'authorization_code', code })); } catch (e) { if (/client_secret|client_id|application/.test(e.info || '')) { jset('strava-key', null); m = 'Client Secret이 맞지 않습니다. 스트라바 연결을 눌러 다시 넣어 주세요.'; } else m = '스트라바 로그인을 마치지 못했습니다. 다시 눌러 주세요.'; }
+  }
+  analyze(true); starUI(m); if (!m) readStars();
+}
+function disconnect() { const t = jget('strava-token'); jset('strava-token', null); jset('strava-stars', null); S.stars = []; analyze(); starUI('연결을 해제하고 비밀키와 받아 둔 별표 구간을 지웠습니다.'); const k = jget('strava-key'); jset('strava-key', null); if (t && k) fetch(OAUTH + 'revoke', { method: 'POST', headers: { authorization: 'Basic ' + btoa(SV.client + ':' + k) }, body: new URLSearchParams({ token: t.r }) }).catch(() => {}); }
+async function askKey() {
+  if (jget('strava-key')) return connect();
+  $('stkey').hidden = false; starUI('스트라바에 연결할 수 있는지 확인하는 중입니다.');
+  starUI(await reach() ? '스트라바에 연결할 수 있습니다. 비밀키를 넣어 주세요.' : '이 브라우저에서 스트라바에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.');
+}
+function saveKey(e) {
+  e.preventDefault();
+  const k = $('stsec').value.trim();
+  if (!/^[0-9a-f]{40}$/i.test(k)) { starUI('Client Secret은 영문과 숫자 40자입니다. Access Token이 아닌 Client Secret인지 확인해 주세요.'); return; }
+  $('stsec').value = ''; jset('strava-key', k); connect();
+}
+
 /* ---------- 저장 ---------- */
 const safe = n => n.normalize('NFC').replace(/[^\p{L}\p{N} ._-]/gu, '').replace(/\s+/g, ' ').trim().slice(0, 40) || 'course';
 const showName = () => { $('fname').textContent = S.pts.length ? '저장 파일: ' + PRE + safe($('cname').value.trim() || '코스') + '.gpx' : ''; };
 function build(ext) {
   const name = $('cname').value.trim() || '코스', lead = +$('lead').value;
   const cs = S.climbs.filter(c => c.on).map(c => ({ ...c, start: Core.at(S.pts, Math.max(0, c.d0 - lead)) }));
+  if (+$('topp').value) for (const c of S.climbs.filter(c => c.on)) {
+    const nm = c.short; cs.push({ ...c, start: Core.at(S.pts, c.rt.d), label: /정상$/.test(nm) ? nm : nm + ' 정상', short: nm, sym: 'Summit', type: 1 });
+  }
   const ps = goodPois(), all = [...cs, ...Core.snap(S.wpts, S.pts), ...ps].sort((a, b) => a.start.d - b.start.d), base = safe(name);
   return { name: PRE + base + '.' + ext, data: ext === 'fit' ? Core.toFIT(name, Core.thin(S.pts, all), all) : Core.renameGPX(Core.addWptsToGPX(Core.dropWpts(S.gpx, new Set(S.wpts.filter(w => w.off).map(w => w.i))), [...cs, ...ps]), name) };
 }
@@ -822,7 +989,7 @@ addEventListener('dragleave', e => { if (!e.relatedTarget) D.classList.remove('o
 addEventListener('drop', e => { e.preventDefault(); D.classList.remove('over'); open(e.dataTransfer.files[0]); });
 $('cname').oninput = showName;
 $('score').onchange = $('tol').onchange = analyze;
-$('fmt').onchange = () => { resolve(); render(); };
+$('topp').onchange = summary; $('fmt').onchange = () => { resolve(); render(); };
 $('list').addEventListener('change', e => { const m = /^([nk])(\d+)$/.exec(e.target.id); if (!m) return; const i = +m[2]; if (m[1] === 'n') rename(i, e.target.value); else { S.off[S.climbs[i].key] = !e.target.checked; resolve(); render(); } });
 $('list').addEventListener('click', e => { const g = e.target.closest('[data-sg]'); if (g) { const i = +g.dataset.sg; rename(i, S.sug[S.climbs[i].key][+g.dataset.j].name); return; } const b = e.target.closest('[data-ai]'); if (b) { const i = +b.dataset.ai; rename(i, S.ai[S.climbs[i].key].name); } });
 $('ctoggle').onclick = () => { S.useCourse = !S.useCourse; if (!S.useCourse) S.edits = {}; resolve(); render(); };
@@ -840,17 +1007,18 @@ $('bulkadd').onclick = () => {
   $('bulk').value = bad.join('\n');
   $('bmsg').textContent = !out.length && !bad.length ? '추가할 내용을 먼저 적어 주세요.' : `${out.length}개를 추가했습니다.` + (over ? ` ${over}개는 코스보다 멀어 거리를 고쳐야 합니다.` : '') + (bad.length ? ' 거리를 찾지 못한 줄은 남겨 두었습니다.' : '');
 };
+$('stgo').onclick = () => jget('strava-token') ? readStars(true) : askKey(); $('stkey').onsubmit = saveKey; $('stoff').onclick = disconnect;
 $('mapbtn').onclick = askMap; $('allbtn').onclick = applyAll; $('aibtn').onclick = askAI; $('save').onclick = () => save('gpx'); $('savefit').onclick = () => save('fit');
 const ro = new ResizeObserver(() => { drawProfile(); drawMap(); }); ro.observe($('prof')); ro.observe($('map'));
 
 /* ---------- 시작 ---------- */
-const OPT = ['score', 'tol', 'fmt', 'lead'];
+const OPT = ['score', 'tol', 'fmt', 'lead', 'topp'];
 function boot(d) {
   S.mine = lsGet().filter(valid); S.courses = coursesGet();
   try { if (d && d.gpx) { load(d.gpx, d.cname || '', d.edits); S.off = d.off || {}; $('cname').value = d.cname || ''; } else { sample(); if (d && d.edits) { S.edits = d.edits; S.off = d.off || {}; } } } catch { sample(); }
   if (d && d.opt) OPT.forEach(k => { if (d.opt[k]) $(k).value = d.opt[k]; });
   if (d && d.poi) usePois(d.poi);
-  analyze(true);
+  analyze(true); starBoot();
 }
 const hot = window.claude && window.claude.hot;
 if (hot && hot.snapshot) hot.snapshot(() => ({ gpx: S.sample || !S.gpx || S.gpx.length > 4e6 ? null : S.gpx, edits: S.edits, off: S.off, poi: poiState(), cname: $('cname').value, opt: Object.fromEntries(OPT.map(k => [k, $(k).value])) }));
