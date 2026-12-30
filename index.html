@@ -203,6 +203,14 @@ const Core = (() => {
     return out;
   }
 
+  /* 도로의 정상: 업힐 끝에서 이어 가며 5m 넘게 내려가기 전까지의 최고점 (최대 900m) */
+  function roadTop(pts, climb, prof) {
+    const { h, step } = prof || profile(pts, 10, 60);
+    let b = Math.min(h.length - 1, Math.round(climb.d1 / step));
+    for (let i = b; i < h.length && i * step <= climb.d1 + 900; i++) { if (h[i] > h[b]) b = i; else if (h[b] - h[i] > 5) break; }
+    return at(pts, b * step);
+  }
+
   /* 이름 사전 매칭: 정상부 근접도 우선 */
   function match(climb, dict, pts, radius = 350) {
     let best = null;
@@ -380,7 +388,7 @@ const Core = (() => {
     return new Blob([...parts, ...dir, end], { type: 'application/zip' });
   }
 
-  return { dropWpts, parseLines, kindOf, snap, renameGPX, thin, zip, hav, prepare, profile, at, detect, match, parseGPX, addWptsToGPX, toFIT, toTCX, esc, category };
+  return { roadTop, dropWpts, parseLines, kindOf, snap, renameGPX, thin, zip, hav, prepare, profile, at, detect, match, parseGPX, addWptsToGPX, toFIT, toTCX, esc, category };
 })();
 
 const BASE_DICT=[["벗고개", 37.5704, 127.3902], ["서후고개", 37.5885, 127.4263], ["명달리고개", 37.6123, 127.4316], ["다락재", 37.6497, 127.4375], ["다락재", 37.6589, 127.444], ["곡달산", 37.6505, 127.4659], ["유명산", 37.5905, 127.471], ["뭉우리재", 36.5708, 128.0578], ["학천정고개", 36.6719, 127.9745], ["버리미기재", 36.6903, 127.9524], ["제수리재", 36.7057, 127.9149], ["태성리 업힐", 36.7831, 127.9013], ["이화령", 36.7521, 128.032], ["유곡재", 36.6278, 128.1486], ["물넘어재", 36.4455, 128.1301], ["우산재터널", 36.4866, 128.0829], ["갈령", 36.511, 127.9213], ["백주재", 36.5372, 127.9298], ["바고지재", 36.5675, 128.0391], ["모래재", 36.5392, 128.0215], ["황령재", 36.5293, 128.0119], ["동네실재", 36.5135, 128.0026], ["말구리고개", 37.3485, 127.0554], ["여우고개", 37.3863, 127.0493], ["하오고개", 37.394, 127.0389], ["자하문고개", 37.5924, 126.9661], ["송암 언덕", 37.8483, 127.6908], ["배후령", 37.9937, 127.7908], ["추곡령", 38.0293, 127.8473], ["늘목고개", 38.0032, 127.878], ["부귀고개", 37.9798, 127.8684], ["하우고개", 37.9745, 127.8332], ["배치고개", 38.0031, 127.8159], ["고탄고개", 37.9777, 127.7293], ["살둔재", 37.8323, 128.3783], ["큰깊은고개", 37.8445, 128.4816], ["구룡령", 37.8799, 128.5143], ["조침령", 37.997, 128.5112], ["진흑고개", 37.9753, 128.447], ["쓰리재", 38.0038, 128.3737], ["필례한계령", 38.0924, 128.4077], ["한계령", 38.0976, 128.4057], ["포사고개", 38.0019, 128.3476], ["장승고개(가리산)", 38.0696, 128.3017]];
@@ -420,6 +428,7 @@ function resolve() {
 }
 function analyze(all) {
   S.climbs = S.pts.length ? Core.detect(S.pts, { minScore: +$('score').value, tol: +$('tol').value }) : [];
+  if (S.climbs.length) { const pf = Core.profile(S.pts, 10, 60); S.climbs.forEach(c => { c.rt = Core.roadTop(S.pts, c, pf); }); }
   resolve(); render(); if (all === true) drawPois();
 }
 
@@ -534,8 +543,8 @@ function drawList() {
   L.innerHTML = S.climbs.map((c, i) => `<li data-i="${i}" class="${c.on ? '' : 'off'}"><span class="num" style="background:${COL[c.cat]}">${i + 1}</span><div>
 <div class="nm1"><input type="text" id="n${i}" value="${esc(c.name)}" placeholder="이름 입력" maxlength="30" aria-label="${i + 1}번 업힐 이름"><label><input type="checkbox" id="k${i}" ${c.on ? 'checked' : ''}>포함</label></div>
 <div class="st"><b>${km(c.len, 2)}km</b><b>${c.grade.toFixed(1)}%</b><span>+${c.gain.toFixed(0)}m</span><span>${km(c.d0)}km 지점</span><span>100m 최대 ${c.maxGrade.toFixed(0)}%</span><span>${c.cat === '-' ? '등급 외' : c.cat === 'HC' ? 'HC' : c.cat + '등급'} (${Math.round(c.score).toLocaleString()}점)</span></div>
-<div class="src">${c.src ? `<span>${SRC[c.src]}${c.src === 'map' ? ` (코스에서 ${Math.round(c.dist)}m)` : ''}</span>` : `<span class="no">이름 없음</span>`}<a href="https://map.kakao.com/link/map/${encodeURIComponent((c.name || '업힐' + (i + 1)).replace(/,/g, ' '))},${c.top.lat.toFixed(6)},${c.top.lon.toFixed(6)}" target="_blank" rel="noopener">정상 위치 지도로 확인</a>${c.name ? '' : `<a href="${rgUrl(S.region[c.key])}" target="_blank" rel="noopener">라이딩가즈아 ${esc((S.region[c.key] || []).slice(-1)[0] || '')} 코스 보기</a>`}</div>
-${(S.sug[c.key] || []).length ? `<div class="ai"><span>${c.name ? '근처의 다른 이름' : '지도 제안'}</span>${S.sug[c.key].map((g, j) => `<button data-sg="${i}" data-j="${j}">${esc(g.name)}${g.dist ? ` (${g.peak ? '산, ' : ''}${g.dist < 1000 ? Math.round(g.dist) + 'm' : km(g.dist) + 'km'})` : ''}</button>`).join('')}</div>` : ''}
+<div class="src">${c.src ? `<span>${SRC[c.src]}${c.src === 'map' ? ` (코스에서 ${Math.round(c.dist)}m)` : ''}</span>` : `<span class="no">이름 없음</span>`}<a href="https://map.kakao.com/link/map/${encodeURIComponent((c.name || '업힐' + (i + 1)).replace(/,/g, ' '))},${c.rt.lat.toFixed(6)},${c.rt.lon.toFixed(6)}" target="_blank" rel="noopener">도로 정상 지도로 확인</a>${c.name ? '' : `<a href="${rgUrl(S.region[c.key])}" target="_blank" rel="noopener">라이딩가즈아 ${esc((S.region[c.key] || []).slice(-1)[0] || '')} 코스 보기</a>`}</div>
+${(S.sug[c.key] || []).length ? `<div class="ai"><span>${c.name ? '근처의 다른 이름' : `도로 정상 ${km(c.rt.d)}km 지점, 해발 ${Math.round(c.rt.ele)}m`}</span>${S.sug[c.key].map((g, j) => `<button data-sg="${i}" data-j="${j}">${esc(g.name)}${g.dist ? ` (${Math.round(g.dist)}m)` : ''}</button>`).join('')}</div>` : ''}
 ${S.ai[c.key] ? `<div class="ai"><span>${esc(S.ai[c.key].text)}</span>${S.ai[c.key].name ? `<button data-ai="${i}">‘${esc(S.ai[c.key].name)}’ 적용</button>` : ''}</div>` : ''}</div></li>`).join('') || '<li style="display:block">기준에 맞는 업힐이 없습니다. 감지 범위를 “모든 업힐”로 넓혀 보세요.</li>';
 }
 function summary() {
@@ -661,42 +670,33 @@ async function askMap() {
       const line = []; for (let d = Math.max(0, from); d <= Math.min(S.total, to); d += 25) line.push(Core.at(S.pts, d));
       return list.map(p => ({ name: p.name.slice(0, 30), region: p.region, dist: Math.min(...line.map(q => Core.hav(q, p))) })).filter(p => p.dist <= max).sort((a, b) => a.dist - b.dist).filter((p, i, a) => a.findIndex(x => x.name === p.name) === i);
     };
+    /* 업힐 끝 400m 전부터 도로 정상 직후까지의 길에서 잰 거리로 판단 */
     for (const c of t) {
-      const n = near(c, passes, Math.max(c.d0, c.d1 - 400), c.d1 + 400, 800).slice(0, 4);
+      const n = near(c, passes, Math.max(c.d0, c.d1 - 400), c.rt.d + 100, 500).slice(0, 4);
       if (n.length) S.region[c.key] = n[0].region;
-      if (n.length && n[0].dist <= 250) { S.map[c.key] = { ...n[0], src: 'map' }; S.sug[c.key] = n.slice(1).filter(p => p.dist <= 400); hit++; }
+      if (n.length && n[0].dist <= 200) { S.map[c.key] = { ...n[0], src: 'map' }; S.sug[c.key] = n.slice(1).filter(p => p.dist <= 200); hit++; }
       else S.sug[c.key] = n;
     }
-    /* 고개가 없으면 업힐 위쪽 절반에서 가장 가까운 봉우리(2km 이내) */
-    const rest = t.filter(c => !S.map[c.key]).slice(0, 15), pb = groupBoxes(rest, .02, .07, .06), peaks = [];
-    for (let i = 0; i < pb.length; i++) {
-      say(`고개가 없는 업힐은 가까운 산 정상을 찾습니다. (${i + 1}/${pb.length})`);
-      const b = pb[i], f = v => v.toFixed(3);
-      peaks.push(...await nom(`search?q=${encodeURIComponent('[natural=peak]')}&viewbox=${f(b.w)},${f(b.n)},${f(b.e)},${f(b.s)}&bounded=1&format=jsonv2&limit=40&accept-language=ko`));
+    /* 이름 있는 고개가 없으면 도로 정상이 놓인 도로와 마을 이름 */
+    const rest = t.filter(c => !S.map[c.key]).slice(0, 15);
+    for (let i = 0; i < rest.length; i++) {
+      say(`도로 정상의 도로 이름을 찾는 중입니다. (${i + 1}/${rest.length})`);
+      const c = rest[i], a = await nom(`reverse?format=jsonv2&lat=${c.rt.lat.toFixed(4)}&lon=${c.rt.lon.toFixed(4)}&zoom=17&accept-language=ko`);
       if (S.gpx !== src) return;
-      for (const c of rest) {
-        const n = near(c, peaks, (c.d0 + c.d1) / 2, c.d1 + 200, 2000).slice(0, 2);
-        if (!n.length) continue;
-        S.region[c.key] = S.region[c.key] || n[0].region;
-        S.sug[c.key] = [...S.sug[c.key].filter(x => !x.peak), ...n.map(p => ({ ...p, peak: true }))];
-      }
-    }
-    const last = rest.filter(c => !S.sug[c.key].length);
-    for (let i = 0; i < last.length; i++) {
-      say(`산도 고개도 없는 곳은 마을 이름을 찾습니다. (${i + 1}/${last.length})`);
-      const c = last[i], a = await nom(`reverse?format=jsonv2&lat=${c.top.lat.toFixed(5)}&lon=${c.top.lon.toFixed(5)}&zoom=16&accept-language=ko`);
-      if (S.gpx !== src) return;
-      S.region[c.key] = a.region;
-      if (a.village) S.sug[c.key].push({ name: `${a.village} 업힐`.slice(0, 30) });
+      S.region[c.key] = a.region || S.region[c.key];
+      const road = [];
+      if (a.road) road.push({ name: `${a.road} 정상`.slice(0, 30) });
+      if (a.village) road.push({ name: `${a.village} 업힐`.slice(0, 30) });
+      const n = S.sug[c.key]; S.sug[c.key] = [...n.filter(p => p.dist <= 350), ...road, ...n.filter(p => p.dist > 350)];
     }
     sug = rest.filter(c => S.sug[c.key].length).length;
-    say(`고개 이름 ${hit}개를 찾아 넣었습니다.` + (sug ? ` ${sug}개는 정확한 고개 이름이 없어 가까운 고개·산·마을을 제안합니다.` : '') + ' 지도 데이터 © OpenStreetMap 기여자');
+    say(`고개 이름 ${hit}개를 찾아 넣었습니다.` + (sug ? ` ${sug}개는 정확한 고개 이름이 없어 도로 정상의 도로·마을 이름을 제안합니다.` : '') + ' 지도 데이터 © OpenStreetMap 기여자');
   } catch (e) {
     say((hit ? `${hit}개는 찾았지만, ` : '') + '지도 서버에서 답을 받지 못했습니다. 인터넷 연결을 확인하고 몇 분 뒤 다시 눌러 주세요.');
   } finally { busy = false; resolve(); render(); }
 }
 function applyAll() {
-  S.climbs.filter(c => !c.name && (S.sug[c.key] || []).length).forEach(c => { const b = S.sug[c.key][0].name, used = new Set(S.climbs.map(x => S.edits[x.key] || x.name)); let n = b; for (let i = 2; used.has(n); i++) n = b + i; S.edits[c.key] = n; delete S.sug[c.key]; delete S.ai[c.key]; });
+  S.climbs.filter(c => !c.name && (S.sug[c.key] || []).length).forEach(c => { const b = S.sug[c.key][0].name, taken = n => S.climbs.some(x => (S.edits[x.key] || x.name) === n && Core.hav(x.rt, c.rt) > 200); let n = b; for (let i = 2; taken(n); i++) n = b + i; S.edits[c.key] = n; delete S.sug[c.key]; delete S.ai[c.key]; });
   resolve(); render();
 }
 
