@@ -51,7 +51,7 @@ button,.btn{display:inline-flex;align-items:center;justify-content:center;border
 <section class="w set" aria-label="검출 설정">
 <label>가민 업힐 감지 범위<select id="score"><option value="1500">모든 업힐 (점수 1,500 이상)</option><option value="3500" selected>중간·큰 업힐 (3,500, 엣지 기본값)</option><option value="8000">큰 업힐만 (8,000 이상)</option></select></label>
 <label>중간 평지·내리막 처리<select id="tol"><option value="10">잘게 나누기</option><option value="20" selected>보통 (쪼개진 업힐은 합치기)</option><option value="40">길게 합치기</option></select></label>
-<label>가민에 표시할 이름<select id="fmt"><option value="full">이름 + 거리·경사</option><option value="name">이름만</option></select></label>
+<label>가민에 표시할 이름<select id="fmt"><option value="full">이름 + 거리·경사·상승고도</option><option value="name">이름만</option></select></label>
 <label>이름을 넣을 위치<select id="lead"><option value="0">업힐 시작점</option><option value="100">시작 100m 전</option><option value="200">시작 200m 전</option></select></label>
 <label>정상 지점<select id="topp"><option value="1">정상에도 이름 넣기</option><option value="0">넣지 않기</option></select></label>
 </section>
@@ -224,14 +224,29 @@ const Core = (() => {
     return { d0, d1, len, gain, grade, maxGrade: mx, score, cat: category(score), h0: h[a], h1: h[b], start: at(pts, d0), top: at(pts, d1) };
   }
 
-  /* 쪼개진 업힐 합치기: 사이가 600m 이하이고 내리막이 작으며(15m 또는 큰 쪽 상승의 10%), 뒤쪽 정상이 더 높고, 합쳐도 평균 3% 이상 */
+  /* 쪼개진 업힐 합치기. 합친 뒤에도 정상이 더 높고 평균 3% 이상이어야 하며, 사이는 둘 중 하나여야 한다
+     짧은 사이: 600m 이하, 내리막이 15m 또는 큰 쪽 상승의 10% 이하
+     보급소 부근처럼 완만하게 이어지는 긴 사이: 2.5km 이하, 중간에 15m 넘게 내려가지 않고, 작은 쪽 상승이 합친 상승의 10% 이상.
+         짧은 고개에 앞쪽 언덕이 붙지 않게, 사이가 1km 이하이면서 두 업힐보다 짧거나 합친 업힐이 2등급 이상일 때만
+     사이가 여럿이면 끝까지 이어 본 뒤 평균 경사를 판단한다 */
   function merge(pts, climbs, prof = profile(pts, 10, 60)) {
-    const out = [];
-    for (const c of climbs) {
-      const a = out[out.length - 1];
-      if (a && c.d0 - a.d1 <= 600 && a.h1 - c.h0 <= Math.max(15, .1 * Math.max(a.gain, c.gain)) && c.h1 > a.h1 && (c.h1 - a.h0) / (c.d1 - a.d0) >= .03)
-        out[out.length - 1] = { ...span(pts, prof, a.d0, c.d1), parts: (a.parts || 1) + (c.parts || 1) };
-      else out.push(c);
+    const out = [], { h, step } = prof;
+    const dip = (d0, d1) => { let top = -Infinity, m = 0; for (let i = Math.round(d0 / step); i <= Math.round(d1 / step) && i < h.length; i++) { top = Math.max(top, h[i]); m = Math.max(m, top - h[i]); } return m; };
+    const link = (a, c) => {
+      const gap = c.d0 - a.d1;
+      if (c.h1 <= a.h1) return false;
+      if (gap <= 600 && a.h1 - c.h0 <= Math.max(15, .1 * Math.max(a.gain, c.gain))) return true;
+      return gap <= 2500 && Math.min(a.gain, c.gain) >= .1 * (c.h1 - a.h0) && dip(a.d1, c.d0) <= 15;
+    };
+    for (let i = 0; i < climbs.length; i++) {
+      let cur = climbs[i], best = cur, last = i, far = false;
+      for (let j = i + 1; j < climbs.length && link(cur, climbs[j]); j++) {
+        const gap = climbs[j].d0 - cur.d1;
+        if (gap > 600 && gap > Math.min(1000, cur.len, climbs[j].len)) far = true;
+        cur = { ...span(pts, prof, cur.d0, climbs[j].d1), parts: (cur.parts || 1) + (climbs[j].parts || 1) };
+        if (cur.grade >= 3 && (!far || cur.score >= 32000)) { best = cur; last = j; }
+      }
+      out.push(best); i = last;
     }
     return out;
   }
@@ -389,6 +404,12 @@ const Core = (() => {
     let b = Math.min(h.length - 1, Math.round(climb.d1 / step));
     for (let i = b; i < h.length && i * step <= climb.d1 + 900; i++) { if (h[i] > h[b]) b = i; else if (h[b] - h[i] > 5) break; }
     return at(pts, b * step);
+  }
+
+  /* 코스에 찍을 정상: 도로 정상까지 길이 계속 오르면 도로 정상, 거의 평지(터널 등)로 이어지면 업힐이 끝나는 곳 */
+  function endPoint(pts, climb, rt) {
+    const gap = rt.d - climb.d1;
+    return gap <= 200 || (rt.ele - at(pts, climb.d1).ele) / gap >= .03 ? rt : at(pts, climb.d1);
   }
 
   /* 이름 사전 매칭: 정상부 근접도 우선 */
@@ -576,7 +597,7 @@ const Core = (() => {
     return new Blob([...parts, ...dir, end], { type: 'application/zip' });
   }
 
-  return { wptName, segCands, decode, onLine, pickSegs, nameWeight, span, merge, placeSegs, withSegs, segTitle, courseSig, sameCourse, roadTop, dropWpts, parseLines, kindOf, snap, renameGPX, thin, zip, hav, prepare, profile, at, detect, match, parseGPX, addWptsToGPX, toFIT, toTCX, esc, category };
+  return { wptName, segCands, decode, onLine, pickSegs, nameWeight, span, merge, placeSegs, withSegs, segTitle, courseSig, sameCourse, roadTop, endPoint, dropWpts, parseLines, kindOf, snap, renameGPX, thin, zip, hav, prepare, profile, at, detect, match, parseGPX, addWptsToGPX, toFIT, toTCX, esc, category };
 })();
 
 const BASE_DICT=[];
@@ -611,9 +632,15 @@ function resolve() {
     c.on = !S.off[c.key];
     const nm = c.name || '업힐' + (i + 1);
     c.short = nm;
-    c.label = $('fmt').value === 'full' ? `${nm} ${km(c.len)}k ${c.grade.toFixed(0)}%` : nm;
+    c.label = tag(c);
     c.desc = `${km(c.len, 2)}km, +${c.gain.toFixed(0)}m, 평균 ${c.grade.toFixed(1)}%` + (c.cat === '-' ? '' : `, ${c.cat === 'HC' ? 'HC' : c.cat + '등급'}`);
   });
+}
+/* 가민에 들어가는 이름. Cockpit 540이 이 숫자로 정상 위치를 계산하므로 이름을 찍는 곳부터 정상 지점까지로 잰다 */
+function tag(c) {
+  if ($('fmt').value !== 'full') return c.short;
+  const a = Core.at(S.pts, Math.max(0, c.d0 - $('lead').value)), L = c.end.d - a.d, up = c.end.ele - a.ele;
+  return `${c.short} ${km(L)}k ${(up / L * 100).toFixed(0)}% ${Math.round(up)}m`;
 }
 const starName = c => { const s = c.seg || c.segName; return s ? { name: s.title || Core.segTitle(s.name), src: s.star === false ? 'pop' : 'star' } : null; };
 /* "벗고개S/벗고개F"처럼 업힐 출발·정상을 표시한 원래 지점이 새로 넣는 업힐과 겹치면 기본으로 뺀다. 사용자가 켜고 끈 것이 우선 */
@@ -636,7 +663,7 @@ function analyze(all) {
     S.climbs.forEach(c => { if (!c.seg && !c.segName) { const s = S.stars.find(s => Core.hav(s.b, c.top) < 250 && Core.nameWeight(s.name) >= 1); if (s) c.segName = { id: s.id, name: s.name, star: true }; } });
     S.auto = S.climbs; S.placed = Core.placeSegs(S.pop, S.pts, pf);
     S.climbs = Core.pickSegs(S.climbs, S.placed);
-    S.climbs.forEach(c => { c.rt = c.seg ? c.top : Core.roadTop(S.pts, c, pf); });
+    S.climbs.forEach(c => { c.rt = c.seg ? c.top : Core.roadTop(S.pts, c, pf); c.end = Core.endPoint(S.pts, c, c.rt); });
   }
   resolve(); const ch = markDup(); render(); if (all === true || ch) drawPois();
 }
@@ -847,7 +874,7 @@ async function importNames(files) {
       for (const w of g.wpts) {
         let n = w.name.trim(), at = w;
         if (w.climb && w.sym === 'Summit') continue;
-        if (w.climb) { n = n.replace(/\s+[\d.]+k\s+\d+%$/, ''); const c = cs.find(x => Core.hav(x.start, w) < 300); if (!c || /^업힐\d+$/.test(n)) continue; at = c.top; }
+        if (w.climb) { n = n.replace(/\s+[\d.]+k\s+-?\d+%(\s+-?\d+m)?$/, ''); const c = cs.find(x => Core.hav(x.start, w) < 300); if (!c || /^업힐\d+$/.test(n)) continue; at = c.top; }
         else if (Core.wptName(n)) n = Core.wptName(n);
         else if (/[가-힣]S$/.test(n) || !PASS.test(n) || /보급|컷오프|cut|cp\s*\d|시작|종료/i.test(n)) continue;
         else n = n.replace(/\s*(정상|입구)\s*$/, '');
@@ -1136,9 +1163,9 @@ const safe = n => n.normalize('NFC').replace(/[^\p{L}\p{N} ._-]/gu, '').replace(
 const showName = () => { $('fname').textContent = S.pts.length ? '저장 파일: ' + PRE + safe($('cname').value.trim() || '코스') + '.gpx' : ''; };
 function build(ext) {
   const name = $('cname').value.trim() || '코스', lead = +$('lead').value;
-  const cs = S.climbs.filter(c => c.on).map(c => ({ ...c, start: Core.at(S.pts, Math.max(0, c.d0 - lead)) }));
+  const cs = S.climbs.filter(c => c.on).map(c => ({ ...c, start: Core.at(S.pts, Math.max(0, c.d0 - lead)), label: tag(c) }));
   if (+$('topp').value) for (const c of S.climbs.filter(c => c.on)) {
-    const nm = c.short; cs.push({ ...c, start: Core.at(S.pts, c.rt.d), label: /정상$/.test(nm) ? nm : nm + ' 정상', short: nm, sym: 'Summit', type: 1 });
+    const nm = c.short; cs.push({ ...c, start: c.end, label: /정상$/.test(nm) ? nm : nm + ' 정상', short: nm, sym: 'Summit', type: 1 });
   }
   const ps = goodPois(), all = [...cs, ...Core.snap(S.wpts, S.pts), ...ps].sort((a, b) => a.start.d - b.start.d), base = safe(name);
   return { name: PRE + base + '.' + ext, data: ext === 'fit' ? Core.toFIT(name, Core.thin(S.pts, all), all) : Core.renameGPX(Core.addWptsToGPX(Core.dropWpts(S.gpx, new Set(S.wpts.filter(w => w.off).map(w => w.i))), [...cs, ...ps]), name) };
