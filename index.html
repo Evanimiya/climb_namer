@@ -92,7 +92,8 @@ textarea{font:inherit;width:100%;min-height:120px;padding:10px 12px;border-radiu
 <div id="orgs"></div></div></section>
 <section class="side"><svg id="map" role="img" aria-label="코스 경로와 업힐 위치"></svg>
 <details style="margin-top:14px"><summary style="min-height:44px;cursor:pointer;font-weight:500" id="ds">내 이름 사전</summary><p class="sub">이름을 고치면 여기에 저장되고, 다음 코스부터 같은 정상을 지나면 자동으로 붙습니다.</p><label class="btn file" style="margin:10px 0">다른 GPX에서 이름 가져오기<input type="file" id="reffile" multiple aria-label="이름을 가져올 GPX 파일"></label><p class="sub">라이딩가즈아 등에서 받은 GPX에 고개 이름 지점이 있으면 사전에 추가합니다.</p><p class="sub" id="refmsg" role="status"></p><div id="dict"></div></details>
-<details><summary style="min-height:44px;cursor:pointer;font-weight:500" id="cs">이름을 저장한 코스</summary><p class="sub">같은 길을 같은 방향으로 가는 코스를 불러오면, 파일이 달라도 저장한 업힐 이름을 다시 적용합니다.</p><div id="clist"></div></details></section></main>
+<details><summary style="min-height:44px;cursor:pointer;font-weight:500" id="cs">이름을 저장한 코스</summary><p class="sub">같은 길을 같은 방향으로 가는 코스를 불러오면, 파일이 달라도 저장한 업힐 이름을 다시 적용합니다.</p><div id="clist"></div></details>
+<details id="movebox"><summary style="min-height:44px;cursor:pointer;font-weight:500">다른 기기로 이름 옮기기</summary><p class="sub">이름 사전과 코스별 이름을 파일 하나로 내보내 다른 기기에서 불러옵니다. 스트라바 정보와 비밀키는 넣지 않습니다.</p><div style="display:flex;flex-wrap:wrap;gap:8px;margin:10px 0"><button id="bkout">이름 내보내기</button><label class="btn file">이름 파일 불러오기<input type="file" id="bkin" aria-label="이름 파일 불러오기"></label></div><p class="sub" id="bkmsg" role="status"></p></details></section></main>
 
 <style>
 .out{background:light-dark(#14213a,#0a111b);color:#fff;padding-block:32px}
@@ -1142,6 +1143,42 @@ function build(ext) {
   const ps = goodPois(), all = [...cs, ...Core.snap(S.wpts, S.pts), ...ps].sort((a, b) => a.start.d - b.start.d), base = safe(name);
   return { name: PRE + base + '.' + ext, data: ext === 'fit' ? Core.toFIT(name, Core.thin(S.pts, all), all) : Core.renameGPX(Core.addWptsToGPX(Core.dropWpts(S.gpx, new Set(S.wpts.filter(w => w.off).map(w => w.i))), [...cs, ...ps]), name) };
 }
+/* 휴대폰은 공유 메뉴, PC는 내려받기 */
+async function give(blob, name) {
+  const file = new File([blob], name, { type: blob.type });
+  if (matchMedia('(pointer:coarse)').matches && navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return true; } catch (e) { if (e.name === 'AbortError') throw { code: 'declined' }; }
+  }
+  if (window.claude) return false;
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  return true;
+}
+
+/* ---------- 기기 간 이름 옮기기 ---------- */
+async function backupOut() {
+  if (!S.mine.length && !S.courses.length) { $('bkmsg').textContent = '아직 저장한 이름이 없습니다.'; return; }
+  const d = { app: 'climb-namer', v: 1, t: Date.now(), names: S.mine.map(({ id, name, lat, lon }) => ({ id, name, lat, lon })), courses: S.courses };
+  try { await give(new Blob([JSON.stringify(d)], { type: 'application/json' }), '업힐이름_옮기기.json'); $('bkmsg').textContent = `이름 ${d.names.length}개와 코스 ${d.courses.length}개를 내보냈습니다.`; }
+  catch (e) { $('bkmsg').textContent = e && e.code === 'declined' ? '내보내기를 취소했습니다.' : '파일을 만들지 못했습니다.'; }
+}
+async function backupIn(f) {
+  let d; try { d = JSON.parse(await f.text()); } catch {}
+  if (!d || d.app !== 'climb-namer' || !Array.isArray(d.names) || !Array.isArray(d.courses)) { $('bkmsg').textContent = '이 앱에서 내보낸 이름 파일이 아닙니다.'; return; }
+  let add = 0, ch = 0, cn = 0;
+  for (const n of d.names.filter(valid).slice(0, 5000)) {
+    const name = n.name.normalize('NFC').trim().slice(0, 30), lat = +n.lat, lon = +n.lon; if (!name) continue;
+    const o = S.mine.find(x => Core.hav(x, { lat, lon }) < 250);
+    if (!o) { S.mine.push({ id: 'c' + Math.round(lat * 1e5) + '_' + Math.round(lon * 1e5), name, lat, lon, src: 'mine' }); add++; } else if (o.name !== name) { o.name = name; ch++; }
+  }
+  for (const x of d.courses.filter(validCourse).slice(0, 80)) {
+    const i = S.courses.findIndex(y => y.id === x.id);
+    if (i < 0) { S.courses.push(x); cn++; } else if ((x.t || 0) > (S.courses[i].t || 0)) { S.courses[i] = x; cn++; }
+  }
+  S.courses.sort((a, b) => (b.t || 0) - (a.t || 0)); lsSet(); coursesSet(); S.courses = S.courses.slice(0, 80);
+  if (!S.sample) findCourse(); resolve(); render();
+  $('bkmsg').textContent = `이름 ${add}개를 추가하고 ${ch}개를 바꿨습니다. 코스는 ${cn}개를 가져왔습니다.`;
+}
+
 async function save(ext) {
   const EXT = ext.toUpperCase();
   try {
@@ -1154,13 +1191,7 @@ async function save(ext) {
       $('smsg').textContent = `저장했습니다. 휴대폰은 파일 앱에서 ZIP을 한 번 누르면 .${ext} 파일이 나옵니다.`;
       return;
     }
-    const file = new File([blob], f.name, { type: blob.type });
-    let shared = false;
-    if (matchMedia('(pointer:coarse)').matches && navigator.canShare && navigator.canShare({ files: [file] })) {
-      try { await navigator.share({ files: [file] }); shared = true; } catch (e) { if (e.name === 'AbortError') throw { code: 'declined' }; }
-    }
-    if (!shared && window.claude) { needApp(); return; }
-    if (!shared) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = f.name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }
+    if (!await give(blob, f.name)) { needApp(); return; }
     $('smsg').textContent = `${EXT} 파일을 내보냈습니다.`;
   } catch (e) {
     $('smsg').textContent = e && e.code === 'declined' ? '저장을 취소했습니다.' : e && e.code === 'rate_limited' ? '이미 열린 저장 창이 있습니다. 잠시 뒤 다시 눌러 주세요.' : e && (e.code === 'host_unavailable' || e.code === 'unavailable') ? '이 앱에서는 저장할 수 없습니다. 브라우저에서 이 페이지를 열어 저장해 주세요.' : '파일을 만들지 못했습니다. ' + ((e && e.message) || '');
@@ -1168,6 +1199,7 @@ async function save(ext) {
 }
 
 /* ---------- 이벤트 ---------- */
+$('movebox').hidden = !!window.claude; $('bkout').onclick = backupOut; $('bkin').onchange = e => { const f = e.target.files[0]; if (f) backupIn(f); e.target.value = ''; };
 $('reffile').onchange = e => { importNames([...e.target.files]); e.target.value = ''; };
 $('gpxfile').onchange = e => { open(e.target.files[0]); e.target.value = ''; };
 const D = $('drop');
