@@ -270,6 +270,16 @@ const Core = (() => {
     return [...auto, ...use].sort((a, b) => a.d0 - b.d0);
   }
 
+  /* 코스 파일의 지점 이름 → 고개 이름. "벗고개F", "유명산 정상" 같은 정상 표시만 쓰고 출발점(S)과 보급소는 뺀다 */
+  function wptName(name) {
+    const n = String(name || '').normalize('NFKC').trim();
+    if (/[가-힣)\s]S$|(start|입구|시작)$/i.test(n)) return '';
+    const f = /^(.*?[가-힣)])[\s_-]*(F|finish|정상|summit)$/i.exec(n), t = segTitle(f ? f[1] : n);
+    if (/[가-힣](고개|재|령|치)( 옛길)?$/.test(t)) return t;
+    if (/보급|컷|cut|feed|식사|식수/i.test(n)) return '';
+    return f ? f[1].trim().slice(0, 30) : /업힐|climb|\bpass\b/i.test(n) ? t : '';
+  }
+
   /* 이름이 고개 이름다운지: 후보가 여럿일 때 쓰는 가중치 */
   function nameWeight(name) {
     const t = segTitle(name);
@@ -287,20 +297,44 @@ const Core = (() => {
       const cov = climbs.map((c, i) => i).filter(i => !climbs[i].seg && ov(climbs[i], s) >= .5 * climbs[i].len);
       if (!cov.length) continue;
       const inter = cov.reduce((n, i) => n + ov(climbs[i], s), 0), all = s.len + cov.reduce((n, i) => n + climbs[i].len, 0) - inter, fit = inter / all;
-      if (fit < .55 || Math.abs(s.d1 - climbs[cov[cov.length - 1]].d1) > Math.max(400, .1 * s.len) || climbs.some(c => c.seg && ov(c, s) > 100)) continue;
-      cand.push({ s, cov, fit, score: fit * fit * Math.pow(inter / 1000, .4) * Math.log2(4 + (s.seg.pop || 0)) * nameWeight(s.seg.name) });
+      /* 거의 같은 구간이 여럿이면 그만큼 믿을 만한 경계로 본다 */
+      const same = placed.filter(q => ov(q, s) >= .8 * (q.len + s.len - ov(q, s))).length, last = climbs[cov[cov.length - 1]];
+      const topOk = Math.abs(s.d1 - last.d1) <= Math.max(400, .1 * s.len);
+      /* 자동 검출이 중간 내리막에서 일찍 끊은 경우: 비슷한 구간이 둘 이상 더 높은 정상까지 이어지면 구간을 따른다 */
+      const further = fit >= .35 && same >= 2 && s.d1 > last.d1 && s.h1 > last.h1 + 5 && s.grade >= 3;
+      if (!(fit >= .55 && topOk) && !further) continue;
+      if (climbs.some(c => c.seg && ov(c, s) > 100)) continue;
+      cand.push({ s, cov, fit, score: fit * fit * Math.pow(inter / 1000, .4) * Math.log2(4 + (s.seg.pop || 0)) * (1 + .15 * Math.min(6, same)) * nameWeight(s.seg.name) });
     }
     return cand.sort((a, b) => b.score - a.score);
   }
   function pickSegs(climbs, placed) {
-    const cand = segCands(climbs, placed), used = new Set(), out = [];
+    const ov = (a, b) => Math.max(0, Math.min(a.d1, b.d1) - Math.max(a.d0, b.d0)), cand = segCands(climbs, placed), used = new Set(), out = [];
     for (const x of cand) if (!x.cov.some(i => used.has(i))) { x.cov.forEach(i => used.add(i)); out.push(x.s); }
-    return [...climbs.filter((c, i) => !used.has(i)), ...out].sort((a, b) => a.d0 - b.d0);
+    /* 이름은 경계와 따로, 그 업힐 안에 있는 구간들의 고개 이름으로 다수결 */
+    const res = [...climbs.filter((c, i) => !used.has(i)), ...out].sort((a, b) => a.d0 - b.d0).map(c => {
+      if ((c.seg && c.seg.star) || c.segName) return c;
+      const vote = {};
+      for (const s of placed) {
+        const t = segTitle(s.seg.name), o = ov(c, s); if (!/[가-힣](고개|재|령|치)( 옛길)?$/.test(t) || o < .8 * s.len) continue;
+        const v = vote[t] = vote[t] || { t, w: 0, len: 0 }; v.w += o / c.len; if (o > v.len) { v.len = o; v.seg = s.seg; }
+      }
+      const b = Object.values(vote).sort((x, y) => y.w - x.w)[0];
+      if (!b || b.w < .45) return c;
+      return c.seg ? { ...c, seg: { ...c.seg, title: b.t } } : { ...c, segName: { ...b.seg, title: b.t } };
+    });
+    /* 같은 고개를 반대편에서 다시 오르면 "역"을 붙인다 */
+    const nm = c => { const s = c.seg || c.segName; return s ? s.title || segTitle(s.name) : ''; };
+    res.forEach((c, i) => {
+      const n = nm(c), k = c.seg ? 'seg' : 'segName';
+      if (n && res.slice(0, i).some(a => nm(a) === n && hav(a.top, c.top) < 600 && hav(a.start, c.start) > 1000)) c[k] = { ...c[k], title: '역' + n };
+    });
+    return res;
   }
 
   /* "구룡령 업힐 by 애이든" → "구룡령" */
   function segTitle(name) {
-    const full = String(name || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+    const full = String(name || '').normalize('NFKC').replace(/[\p{Extended_Pictographic}\u{1F700}-\u{1F77F}\u200d\ufe0f\u2605\u2606]/gu, ' ').replace(/\s+/g, ' ').trim();
     /* 고개 이름이 들어 있으면 그것만: "구룡령 남측 #령재치" → "구룡령" */
     const pass = /(?:^|[^가-힣])([가-힣]{1,9}(?:고개|재|령|치))(?=$|[^가-힣]|[남북동서]측|방향|방면|리버스|업힐|힐클|정상|입구|구간|코스|풀)/.exec(full.replace(/#\S+/g, ' '));
     if (pass) return pass[1] + (/^\s*(옛길|구길)/.test(full.slice(full.indexOf(pass[1]) + pass[1].length)) ? ' 옛길' : '');
@@ -463,8 +497,16 @@ const Core = (() => {
     for (const w of wpts) {
       if (w.off) continue;
       if (!w.name || !isFinite(w.lat) || !isFinite(w.lon)) continue;
-      let b = null, m = 200;
-      for (const p of pts) { if (Math.abs(p.lat - w.lat) > .003) continue; const d = hav(p, w); if (d < m) { m = d; b = p; } }
+      /* 같은 곳을 여러 번 지나면 지날 때마다 후보로 두고, 이름의 거리(147km)나 START/FINISH로 고른다 */
+      const seen = [];
+      for (const p of pts) {
+        if (Math.abs(p.lat - w.lat) > .003) continue;
+        const d = hav(p, w); if (d >= 200) continue;
+        const l = seen[seen.length - 1];
+        if (l && p.d - l.end < 1000) { l.end = p.d; if (d < l.m) { l.m = d; l.p = p; } } else seen.push({ m: d, p, end: p.d });
+      }
+      const k = /(\d+(?:\.\d+)?)\s*(?:km|㎞)/i.exec(w.name), by = f => seen.reduce((a, x) => !a || f(x) < f(a) ? x : a, null);
+      const s = /^\s*(start|출발)/i.test(w.name) ? by(x => x.p.d) : /^\s*(finish|도착|골인)/i.test(w.name) ? by(x => -x.p.d) : k && +k[1] * 1000 <= pts[pts.length - 1].d * 1.1 ? by(x => Math.abs(x.p.d - k[1] * 1000)) : by(x => x.m), b = s && s.p;
       if (b) out.push({ w, start: b, label: w.name, type: /보급|food/i.test(w.name) ? 4 : /정상|summit/i.test(w.name) ? 1 : 0 });
     }
     return out;
@@ -533,7 +575,7 @@ const Core = (() => {
     return new Blob([...parts, ...dir, end], { type: 'application/zip' });
   }
 
-  return { segCands, decode, onLine, pickSegs, nameWeight, span, merge, placeSegs, withSegs, segTitle, courseSig, sameCourse, roadTop, dropWpts, parseLines, kindOf, snap, renameGPX, thin, zip, hav, prepare, profile, at, detect, match, parseGPX, addWptsToGPX, toFIT, toTCX, esc, category };
+  return { wptName, segCands, decode, onLine, pickSegs, nameWeight, span, merge, placeSegs, withSegs, segTitle, courseSig, sameCourse, roadTop, dropWpts, parseLines, kindOf, snap, renameGPX, thin, zip, hav, prepare, profile, at, detect, match, parseGPX, addWptsToGPX, toFIT, toTCX, esc, category };
 })();
 
 const BASE_DICT=[];
@@ -557,7 +599,7 @@ let caps = {}, coll = null, courseColl = null, busy = false;
 
 /* ---------- 이름 결정 ---------- */
 function resolve() {
-  const gw = S.wpts.filter(w => /재$|고개|령$|치$|업힐|climb|pass/i.test(w.name)).map(w => ({ ...w, src: 'gpx', r: 200 }));
+  const gw = S.wpts.map(w => ({ ...w, name: Core.wptName(w.name), src: 'gpx', r: 250 })).filter(w => w.name);
   S.climbs.forEach((c, i) => {
     c.key = key(c);
     const m = Core.match(c, S.mine, S.pts) || starName(c) || Core.match(c, BASE, S.pts) || Core.match(c, gw, S.pts) || S.map[c.key];
@@ -572,7 +614,15 @@ function resolve() {
     c.desc = `${km(c.len, 2)}km, +${c.gain.toFixed(0)}m, 평균 ${c.grade.toFixed(1)}%` + (c.cat === '-' ? '' : `, ${c.cat === 'HC' ? 'HC' : c.cat + '등급'}`);
   });
 }
-const starName = c => { const s = c.seg || c.segName; return s ? { name: Core.segTitle(s.name), src: s.star === false ? 'pop' : 'star' } : null; };
+const starName = c => { const s = c.seg || c.segName; return s ? { name: s.title || Core.segTitle(s.name), src: s.star === false ? 'pop' : 'star' } : null; };
+/* "벗고개S/벗고개F"처럼 업힐 출발·정상을 표시한 원래 지점이 새로 넣는 업힐과 겹치면 기본으로 뺀다. 사용자가 켜고 끈 것이 우선 */
+function markDup() {
+  const mk = w => /^(.*[가-힣)])[\s_-]*([SF])$/.exec((w.name || '').trim()), on = S.climbs.filter(c => c.on), hit = new Set();
+  for (const w of S.wpts) { const m = mk(w); if (m && on.some(c => (m[2] === 'S' ? Core.hav(c.start, w) < 400 : Core.hav(c.top, w) < 300) || (w.d != null && w.d > c.d0 - 1000 && w.d < c.d1 + 1000 && c.name.startsWith(Core.segTitle(m[1]))))) hit.add(m[1]); }
+  let ch = false;
+  for (const w of S.wpts) { const m = mk(w); w.dup = !!(m && hit.has(m[1])); const off = w.user != null ? w.user : w.dup; if (off !== w.off) { w.off = off; ch = true; } }
+  return ch;
+}
 function analyze(all) {
   S.climbs = [];
   if (S.pts.length) {
@@ -587,7 +637,7 @@ function analyze(all) {
     S.climbs = Core.pickSegs(S.climbs, S.placed);
     S.climbs.forEach(c => { c.rt = c.seg ? c.top : Core.roadTop(S.pts, c, pf); });
   }
-  resolve(); render(); if (all === true) drawPois();
+  resolve(); const ch = markDup(); render(); if (all === true || ch) drawPois();
 }
 
 /* ---------- 코스별 업힐 이름 기억 ---------- */
@@ -654,10 +704,10 @@ function sample() {
 
 /* ---------- 거리로 추가하는 지점 ---------- */
 const poiKey = () => { let h = 0; for (const ch of S.wpts.map(w => w.name).join('|')) h = (h * 31 + ch.codePointAt(0)) | 0; return `climb-poi:${S.pts.length}:${Math.round(S.total)}:${S.wpts.length}:${h}`; };
-const poiState = () => ({ list: S.pois.map(({ kind, km, name }) => ({ kind, km, name })), off: S.wpts.filter(w => w.off).map(w => w.i) });
+const poiState = () => ({ list: S.pois.map(({ kind, km, name }) => ({ kind, km, name })), off: S.wpts.filter(w => w.user === true).map(w => w.i), on: S.wpts.filter(w => w.user === false).map(w => w.i) });
 function usePois(v) {
   if (Array.isArray(v.list)) S.pois = v.list.filter(p => p && KIND[p.kind]).map(p => ({ kind: p.kind, km: String(p.km == null ? '' : p.km), name: String(p.name || '').slice(0, 30) }));
-  if (Array.isArray(v.off)) S.wpts.forEach(w => { w.off = v.off.includes(w.i); });
+  if (Array.isArray(v.off)) S.wpts.forEach(w => { w.user = v.off.includes(w.i) ? true : Array.isArray(v.on) && v.on.includes(w.i) ? false : null; w.off = !!w.user; });
 }
 const keepPois = () => { try { localStorage.setItem(poiKey(), JSON.stringify(poiState())); } catch {} };
 const dist = p => { const t = p.km.trim().replace(',', '.'); if (!/^\d+(\.\d*)?$|^\.\d+$/.test(t)) return null; const d = parseFloat(t) * 1000; return d <= S.total + 50 ? Math.min(d, S.total) : null; };
@@ -682,7 +732,7 @@ function drawPois() {
   document.querySelector('.poi').hidden = !S.pts.length;
   $('pd').textContent = `이 GPX의 출발점부터 잰 거리로 위치를 찾습니다. 총 ${km(S.total)}km입니다.`;
   $('pois').innerHTML = S.pois.map((p, i) => `<div class="row" data-p="${i}"><select id="pk${i}" aria-label="종류">${Object.entries(KIND).map(([k, v]) => `<option value="${k}" ${k === p.kind ? 'selected' : ''}>${v.t}</option>`).join('')}</select><div class="km"><input id="pm${i}" type="text" inputmode="decimal" value="${esc(p.km)}" placeholder="거리" aria-label="거리 km" autocomplete="off"><i>km</i></div><div class="pn"><input id="pn${i}" type="text" maxlength="30" value="${esc(p.name)}" placeholder="이름 (비워도 됨)" aria-label="지점 이름" autocomplete="off"></div><button class="rm" data-rm="${i}" aria-label="지점 삭제">삭제</button><p class="info" id="pi${i}"></p></div>`).join('');
-  $('orgs').innerHTML = S.wpts.length ? `<h3 style="margin:24px 0 8px;font-size:17px">GPX에 원래 있던 지점</h3>` + S.wpts.map(w => `<div class="org" style="${w.off ? 'opacity:.5' : ''}"><b>${w.d == null ? '코스 밖' : km(w.d) + 'km'}</b><span>${esc(w.name || '이름 없음')}</span><label><input type="checkbox" id="pw${w.i}" ${w.off ? '' : 'checked'}>포함</label></div>`).join('') : '';
+  $('orgs').innerHTML = S.wpts.length ? `<h3 style="margin:24px 0 8px;font-size:17px">GPX에 원래 있던 지점</h3>` + S.wpts.map(w => `<div class="org" style="${w.off ? 'opacity:.5' : ''}"><b>${w.d == null ? '코스 밖' : km(w.d) + 'km'}</b><span>${esc(w.name || '이름 없음')}${w.dup && w.off ? '<br><small class="sub">업힐 지점과 겹쳐 뺐습니다</small>' : ''}</span><label><input type="checkbox" id="pw${w.i}" ${w.off ? '' : 'checked'}>포함</label></div>`).join('') : '';
   poiInfo();
 }
 function poiChanged() { keepPois(); poiInfo(); summary(); drawProfile(); drawMap(); }
@@ -797,7 +847,8 @@ async function importNames(files) {
         let n = w.name.trim(), at = w;
         if (w.climb && w.sym === 'Summit') continue;
         if (w.climb) { n = n.replace(/\s+[\d.]+k\s+\d+%$/, ''); const c = cs.find(x => Core.hav(x.start, w) < 300); if (!c || /^업힐\d+$/.test(n)) continue; at = c.top; }
-        else if (!PASS.test(n) || /보급|컷오프|cut|cp\s*\d|시작|종료/i.test(n)) continue;
+        else if (Core.wptName(n)) n = Core.wptName(n);
+        else if (/[가-힣]S$/.test(n) || !PASS.test(n) || /보급|컷오프|cut|cp\s*\d|시작|종료/i.test(n)) continue;
         else n = n.replace(/\s*(정상|입구)\s*$/, '');
         n = n.slice(0, 30);
         if (!n || !isFinite(at.lat) || !isFinite(at.lon) || S.mine.some(x => Core.hav(x, at) < 250)) continue;
@@ -1126,7 +1177,7 @@ addEventListener('drop', e => { e.preventDefault(); D.classList.remove('over'); 
 $('cname').oninput = showName;
 $('score').onchange = $('tol').onchange = analyze;
 $('topp').onchange = summary; $('fmt').onchange = () => { resolve(); render(); };
-$('list').addEventListener('change', e => { const m = /^([nk])(\d+)$/.exec(e.target.id); if (!m) return; const i = +m[2]; if (m[1] === 'n') rename(i, e.target.value); else { S.off[S.climbs[i].key] = !e.target.checked; resolve(); render(); } });
+$('list').addEventListener('change', e => { const m = /^([nk])(\d+)$/.exec(e.target.id); if (!m) return; const i = +m[2]; if (m[1] === 'n') rename(i, e.target.value); else { S.off[S.climbs[i].key] = !e.target.checked; resolve(); if (markDup()) drawPois(); render(); } });
 $('list').addEventListener('click', e => { const g = e.target.closest('[data-sg]'); if (g) { const i = +g.dataset.sg; rename(i, S.sug[S.climbs[i].key][+g.dataset.j].name); return; } const b = e.target.closest('[data-ai]'); if (b) { const i = +b.dataset.ai; rename(i, S.ai[S.climbs[i].key].name); } });
 $('ctoggle').onclick = () => { S.useCourse = !S.useCourse; if (!S.useCourse) S.edits = {}; resolve(); render(); };
 $('clist').addEventListener('click', e => { const b = e.target.closest('[data-cdel]'); if (b) dropCourse(+b.dataset.cdel); });
@@ -1136,7 +1187,7 @@ document.querySelector('.poi .add').addEventListener('click', e => { const b = e
 $('pois').addEventListener('input', e => { const m = /^p([kmn])(\d+)$/.exec(e.target.id); if (!m) return; S.pois[+m[2]][{ k: 'kind', m: 'km', n: 'name' }[m[1]]] = e.target.value; poiChanged(); });
 $('pois').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.tagName === 'INPUT' && !e.isComposing) { const p = S.pois[+e.target.id.slice(2)]; addPoi(p.kind); drawPois(); poiChanged(); $('pm' + (S.pois.length - 1)).focus(); } });
 $('pois').addEventListener('click', e => { const b = e.target.closest('[data-rm]'); if (b) { S.pois.splice(+b.dataset.rm, 1); drawPois(); poiChanged(); } });
-$('orgs').addEventListener('change', e => { const w = S.wpts.find(x => 'pw' + x.i === e.target.id); if (w) { w.off = !e.target.checked; e.target.closest('.org').style.opacity = w.off ? .5 : 1; poiChanged(); } });
+$('orgs').addEventListener('change', e => { const w = S.wpts.find(x => 'pw' + x.i === e.target.id); if (w) { w.off = w.user = !e.target.checked; e.target.closest('.org').style.opacity = w.off ? .5 : 1; poiChanged(); } });
 $('bulkadd').onclick = () => {
   const { out, bad } = Core.parseLines($('bulk').value), over = out.filter(o => dist(o) == null).length;
   out.forEach(o => addPoi(o.kind, o.km, o.name.slice(0, 30))); S.pois.sort((a, b) => (dist(a) ?? 1e9) - (dist(b) ?? 1e9)); drawPois(); poiChanged();
