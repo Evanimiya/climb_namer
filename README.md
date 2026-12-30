@@ -1,2 +1,8 @@
-# climb_namer
-Climb name editer on gpx file
+# 업힐 네이머 (Climb Namer)
+
+GPX 코스에서 업힐을 찾아 시작점에 고개 이름을 넣고, 거리(km)로 보급소·컷오프 지점을 추가하는 도구입니다.
+
+- 앱: https://evanimiya.github.io/climb_namer/
+- 업힐 기준: 가민 ClimbPro 공개 기준 (길이 500m 이상, 평균 경사 3% 이상, 점수 = 거리 m × 경사 %)
+- GPX는 브라우저 안에서만 처리하며 서버로 전송하지 않습니다.
+- 아이폰: 사파리로 연 뒤 공유 메뉴에서 "홈 화면에 추가"
